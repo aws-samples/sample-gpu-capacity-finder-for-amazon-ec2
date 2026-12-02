@@ -67,7 +67,10 @@ aws cognito-idp admin-create-user --region <StackRegion> --user-pool-id <UserPoo
 |---|---|---|
 | `stackName` | `gpu-capacity-finder` | 最多 40 個英文字母、數字和連字號，以字母開頭，不含 `aws`、`amazon` 或 `cognito` |
 | `excludeRegions` | 無 | 最多 40 個要排除在各項功能之外的已啟用區域。`us-east-1` 會被拒絕，因為 Spot 分數請求會送到它的端點 |
-| `spotScoreFamilies` | `g6e.*`、`g7.*`、`g7e.*`、`p5.*`、`p5e.*`、`p5en.*`、`p6-b200.*`、`p6-b300.*` | 最多 20 個模式，指定要取得 Spot 分數的系列。請參閱[選擇 Spot 分數系列](#選擇-spot-分數系列) |
+| `spotScoreGenerations` | `3` | 1 到 10。每個系列字母（`g`、`p`、`trn`）要取得 Spot 分數的最新世代數。請參閱[選擇 Spot 分數系列](#選擇-spot-分數系列) |
+| `spotScoreMinGeneration` | `g=6,p=5,trn=2` | 每個字母要取得 Spot 分數的最舊世代。未列出的字母沿用預設值 |
+| `spotScoreExclude` | `g6.*,g6f.*,trn2.3xlarge` | 不取得 Spot 分數的執行個體類型模式。可以留空 |
+| `spotScoreFamilies` | 自動 | 選用。最多 20 個模式，以固定清單取代自動選擇。不能與上面三項設定合用 |
 | `spotScoreConfigsPerDay` | `40` | 1 到 100。24 小時內使用中的不同 Spot 分數請求設定的最大數量 |
 | `spotScoreCacheMinutes` | `15` | 15 到 240。分數保持為最新的分鐘數 |
 | `enableTestLaunch` | `true` | `false` 會移除測試啟動、其權限，以及清理和拆除函式 |
@@ -90,16 +93,24 @@ aws cognito-idp admin-create-user --region <StackRegion> --user-pool-id <UserPoo
 
 ### 選擇 Spot 分數系列
 
-AWS 會限制一個帳戶在 24 小時內可發出的不同 Spot 放置分數請求數量，而帳戶中的所有項目共用這項限制。每個取得分數的系列，每種 GPU 數量以及每 10 個提供它的區域，就會使用一個請求。為每個區域中的每種 GPU 類型取得分數會超過這項限制，因此請只在 `spotScoreFamilies` 中列出您需要的 GPU 系列。若要變更預設清單，請傳入完整清單，並依您的 shell 加上引號：
+AWS 會限制一個帳戶在 24 小時內可發出的不同 Spot 放置分數請求數量，而帳戶中的所有項目共用這項限制。每個取得分數的系列，每種加速器數量以及每 10 個提供它的區域，就會使用一個請求。為每個區域中的每種 GPU 類型取得分數會超過這項限制，因此範例只為最新的世代取得分數。
+
+預設由範例自行選擇系列。它每天讀取 EC2 在您已啟用的區域提供哪些 `g`、`p` 和 `trn` 執行個體類型，保留每個字母最新的 `spotScoreGenerations` 個世代（從 `spotScoreMinGeneration` 起），再扣除 `spotScoreExclude` 中的類型。AWS 推出新世代時，視窗中最舊的世代會離開，新世代會在下次每日更新時加入，不需要變更設定或重新部署。預設值為 `g` 從 `g6` 起、`p` 從 `p5` 起、`trn` 從 `trn2` 起，並排除 `g6`、`g6f` 和 `trn2.3xlarge`。這些最低世代是針對目前世代所做的選擇；您可以用 `-c` 變更，並依您的 shell 加上引號：
 
 ```bash
-./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,p6-b200.*'
+./deploy.sh -c 'spotScoreGenerations=3' -c 'spotScoreMinGeneration=g=6,p=5,trn=2' -c 'spotScoreExclude=g6.*,g6f.*,trn2.3xlarge'
 ```
 
-每個模式以 `g` 或 `p` 系列字母及其世代數字開頭，並包含點、星號或問號，例如 `g6e.*` 或 `p5*`。沒有世代數字的模式（例如 `g*`）會被拒絕。
+若要改用固定清單，請設定 `spotScoreFamilies`。每個模式以 `g`、`p` 或 `trn` 系列字母及其世代數字開頭，並包含點、星號或問號，例如 `g6e.*` 或 `p5*`。沒有世代數字的模式（例如 `g*`）會被拒絕。
 
-- **自動更新。** 已取得分數之系列的新尺寸，以及您啟用的區域或開始提供某個尺寸的區域，會在下次每日更新時加入其分數群組。供應、價格、配額、測試啟動和 Capacity Block 涵蓋各個 GPU 系列，並自行納入新系列。
-- **需要變更並重新部署。** 新系列在您將其加入 `spotScoreFamilies` 並重新部署之前，不會取得 Spot 分數。
+```bash
+./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,trn2.*'
+```
+
+- **自動更新。** 已取得分數之系列的新尺寸或新世代，以及您啟用的區域或開始提供某個尺寸的區域，會在下次每日更新時加入其分數群組。供應、價格、配額、測試啟動和 Capacity Block 涵蓋各個 GPU 和 Trainium 系列，並自行納入新系列。
+- **只有在您變更規則或使用固定的 `spotScoreFamilies` 清單時，才需要變更並重新部署**；使用固定清單時，新系列在您將其加入之前不會取得 Spot 分數。
+
+需要選擇加入的區域（例如 `ap-east-1`）必須先在您的帳戶中啟用。請參閱[指定您的帳戶可使用哪些 AWS 區域](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html)。範例只讀取已啟用的區域。
 
 更新週期請參閱 [Spot 分數如何保持最新](docs/admin-guide.zh-tw.md#spot-分數如何保持最新)。
 
@@ -148,7 +159,7 @@ cdk destroy                 # add -c stackName=<name> if you deployed with a cus
 
 ## 安全性
 
-每個 AWS Identity and Access Management（IAM）角色的權限都限縮於其函式。API 函式具有唯讀的 Amazon EC2、Service Quotas、CloudWatch 和 Price List 動作。它的測試啟動權限要求探測標籤、`g*` 或 `p*` 執行個體類型、Amazon 擁有的映像，以及帶有標籤的探測安全群組。沒有任何角色可以建立 Capacity Reservation 或購買 Capacity Block。[管理員指南](docs/admin-guide.zh-tw.md#安全性注意事項)列出每項權限。
+每個 AWS Identity and Access Management（IAM）角色的權限都限縮於其函式。API 函式具有唯讀的 Amazon EC2、Service Quotas、CloudWatch 和 Price List 動作。它的測試啟動權限要求探測標籤、`g*`、`p*` 或 `trn*` 執行個體類型、Amazon 擁有的映像，以及帶有標籤的探測安全群組。沒有任何角色可以建立 Capacity Reservation 或購買 Capacity Block。[管理員指南](docs/admin-guide.zh-tw.md#安全性注意事項)列出每項權限。
 
 如需詳細資訊，請參閱 [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications)。
 

@@ -184,6 +184,9 @@ const unitOf = (m) => (m < 60 ? "minute" : m < 1440 ? "hour" : "day");
 const unitMinutes = { minute: 1, hour: 60, day: 1440 };
 const RANGE_KEY = { minute: "fresh.rangeMinutes", hour: "fresh.rangeHours", day: "fresh.rangeDays" };
 
+// The oldest of the stamps, as a one-item list (the age label of a block that shows one time, not a range).
+const oldestStamp = (stamps) => { const v = validStamps(stamps).sort((a, b) => stampMs(a) - stampMs(b)); return v.length ? [v[0]] : []; };
+
 // { text, title } for the stamps of one block: "Updated just now", "Updated 3 minutes ago", or
 // "Updated 3 to 25 minutes ago" when the stamps differ by more than a few minutes. The title has the absolute time.
 function freshInfo(stamps) {
@@ -729,11 +732,18 @@ const regionTypes = (region) => typeCache.get(region);
 const shownTypes = (offered) => (watchlist.length ? offered.filter((x) => watchlist.includes(x)) : offered);
 
 // Fill a type select, keeping its value, else the last used type, else the first. Options are grouped by family.
-function fillTypeSelect(sel, types) {
+// `prefer(type)` picks the first choice when nothing was chosen or used before (a type that has a Spot score, for example).
+// `split(type)` (optional) separates the types worth showing first from the rest, which go in one last group.
+function fillTypeSelect(sel, types, prefer, split) {
   const keep = sel.value;
-  const groups = groupByFamily(types);
-  sel.replaceChildren(...[...groups].map(([fam, list]) => h("optgroup", { label: fam }, list.map((x) => h("option", { value: x }, x)))));
-  const first = [...groups.values()][0]?.[0] || "";
+  const main = split ? types.filter(split) : types;
+  const rest = split ? sortTypes(types.filter((x) => !split(x))) : [];
+  const groups = groupByFamily(main);
+  const opt = (x) => h("option", { value: x }, x);
+  sel.replaceChildren(...[...groups].map(([fam, list]) => h("optgroup", { label: fam }, list.map(opt))),
+    ...(rest.length ? [h("optgroup", { label: t("cap.otherTypes") }, rest.map(opt))] : []));
+  const ordered = [...groups.values()].flat().concat(rest);
+  const first = (prefer && ordered.find(prefer)) || ordered[0] || "";
   const last = lastUsed().type;
   sel.value = types.includes(keep) ? keep : types.includes(last) ? last : first;
 }
@@ -979,10 +989,10 @@ function knownGroups() {
 }
 // The score group of an instance type, or null when its family gets no Spot score (or its size has no group yet).
 const groupOfType = (type) => knownGroups().find((g) => g.sizes.includes(type)) || null;
-const gpuText = (n) => t("grp.gpus", { count: n });
+const gpuText = (n, family) => t(/^trn/.test(family || "") ? "grp.chips" : "grp.gpus", { count: n });
 // The group for people, in the page's language: "g6e · 4 GPUs". The server's English label (else the key) only when the
 // GPU count is not known.
-const groupName = (g) => (g.gpus > 0 ? `${g.family} · ${gpuText(g.gpus)}` : g.label);
+const groupName = (g) => (g.gpus > 0 ? `${g.family} · ${gpuText(g.gpus, g.family)}` : g.label);
 // The same from a group key ("g6e/4"); `fallback` (else the key) when the key does not parse.
 function groupLabelOf(key, fallback) {
   const g = knownGroups().find((x) => x.key === key);
@@ -1165,7 +1175,8 @@ async function openTest(region, target, type) {
   await openRegion(region, type);
   const box = $("tl-section");
   if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "nearest" });
-  $("tl-target").focus();
+  const pick = $("tl-pick").querySelector("input:checked") || [...$("tl-pick").querySelectorAll("input")].find((x) => !x.parentElement.hidden);
+  (pick || $("tl-other")).focus();
 }
 
 function selectRegion(region) {
@@ -1220,9 +1231,11 @@ function renderCompare() {
 // One bullet each; the families bullet only when the deployment names its families.
 function renderCmpIntro() {
   const every = Number(cmp.sg.meta.warmMinutes) || Number(limits.warmMinutes) || 15;
-  const fams = Array.isArray(limits.spotScoreFamilies) ? limits.spotScoreFamilies.filter((f) => typeof f === "string").sort(compareFamilies) : [];
-  $("cmp-intro").replaceChildren(...[t("cmp.introScore"), t("cmp.introPromise"), t("cmp.introEvery", { minutes: every }), t("cmp.introColumns")].map((x) => h("li", {}, x)),
-    ...(fams.length ? [h("li", { id: "cmp-families-note" }, t("cmp.familiesNote", { families: fmtList(fams) }))] : []));
+  // The families that have a score group (a listed family without a group, such as trn2u, is not named).
+  const fromGroups = [...new Set(knownGroups().map((g) => g.family))];
+  const fams = (fromGroups.length ? fromGroups : Array.isArray(limits.spotScoreFamilies) ? limits.spotScoreFamilies.filter((f) => typeof f === "string") : []).sort(compareFamilies);
+  $("cmp-intro").replaceChildren(...[t("cmp.introScore"), t("cmp.introPromise"), t("cmp.introEvery", { minutes: every }), t("cmp.introColumns")].map((x) => h("li", {}, x)));
+  $("cmp-families-note").textContent = fams.length ? t(limits?.spotScoreMode === "auto" ? "cmp.familiesNoteAuto" : "cmp.familiesNote", { families: fmtList(fams) }) : "";
 }
 
 // The Families dropdown is built again only when the families change, so an open panel keeps its focus.
@@ -1786,10 +1799,13 @@ function fillCapTypes() {
   // A type chosen on the Spot score tab stays selectable even when it is not on the saved list.
   if (cap.pendingType && cap.offered.includes(cap.pendingType) && !shown.includes(cap.pendingType)) shown.push(cap.pendingType);
   if (cap.pendingType && shown.includes(cap.pendingType)) $("cap-type").replaceChildren(h("option", { value: cap.pendingType }, cap.pendingType));
-  fillTypeSelect($("cap-type"), shown);
+  const isScored = (x) => Boolean(groupOfType(x));
+  // Types with a Spot score first, the others in a last group; no split while the score groups are not known yet.
+  fillTypeSelect($("cap-type"), shown, isScored, knownGroups().length ? isScored : undefined);
   cap.pendingType = null;
   $("cap-type").disabled = !shown.length;
-  fillPoints($("cap-type-note"), cap.typesErr ? "" : typeNoteText(cap.offered, shown));
+  const tip = cap.typesErr ? "" : typeNoteText(cap.offered, shown).replace(/\n/g, " ");
+  if (tip) $("cap-edit-list").title = tip; else $("cap-edit-list").removeAttribute("title");
 }
 
 // The group answer of /api/spot-scores?instanceType=: { state (grouped, pending, off), group or null, the schedule, and the
@@ -1803,7 +1819,7 @@ function scoreView(r) {
 async function loadCapacity(refresh = false) {
   const mine = ++capSeq;
   const region = $("cap-region").value;
-  $("cap-title").textContent = t("cap.title", { region: regionLabel(region) });
+  $("cap-title").textContent = t("cap.titleNoRegion");
   if (cap.typesRegion !== region || cap.pendingType || cap.typesErr || typeCache.stale()) {
     try { cap.offered = await regionTypes(region); cap.typesErr = null; } catch (e) { cap.offered = []; cap.typesErr = e; }
     if (mine !== capSeq) return null;
@@ -1870,11 +1886,12 @@ function renderCapScores() {
   const d = cap.data;
   const s = d?.score;
   const g = s?.group;
-  $("cap-score-legend").textContent = g ? t("score.legend") : "";
   fillPoints($("cap-scores-intro"), g ? t("cap.scoresIntro", { group: groupName(g), type: d.type }) : "");
   if (!d) {
+    $("cap-regions-title").hidden = false;
+    $("cap-scores-intro").hidden = false;
     $("cap-scores-note").textContent = "";
-    box.replaceChildren(...(cap.loading ? [skeleton(), skeleton(), skeleton()] : []));
+    box.replaceChildren(...(cap.loading ? [h("div", { class: "cell-grid" }, skeleton(), skeleton(), skeleton())] : []));
     // A load overtaken by a Region with no type list leaves no data: clear the faded state of the chips it replaced.
     box.classList.remove("reloading");
     if (cap.loading) box.setAttribute("aria-busy", "true"); else box.removeAttribute("aria-busy");
@@ -1890,16 +1907,57 @@ function renderCapScores() {
   }
   fillPoints($("cap-scores-note"), note);
   const scores = g ? Object.entries(g.scores).filter(([r, v]) => typeof v === "number" && limits.regions.includes(r)).sort((a, b) => b[1] - a[1]) : [];
-  box.replaceChildren(...scores.map(([region, v]) => {
+  // The chosen Region is in the summary above; this list is for the others: the best four, the rest folded.
+  const others = scores.filter(([r]) => r !== d.region);
+  const cell = ([region, v]) => {
+    const name = (limits.regionNames && limits.regionNames[region]) || region;
     const from = fromPrice(g, region);
-    return h("span", { class: `chip${region === d.region ? " chip-sel" : ""}`, title: joinSentences([scoreWord(v), from]) },
-      regionLabel(region), h("b", { class: `score ${scoreClass(v)}` }, v));
-  }));
+    return h("button", { type: "button", class: `score-cell ${scoreClass(v)}`, "data-region": region, title: joinSentences([scoreWord(v), from]),
+      "aria-label": joinSentences([`${name}, ${region}`, `${t("cap.statScore")} ${v}`, scoreWord(v), from, t("cap.switchRegion")]) },
+    h("span", { class: "sc-name" }, name), h("span", { class: "sc-code muted" }, region),
+    h("span", { class: "sc-line" }, h("b", { class: "score" }, v), from ? h("small", {}, from) : null));
+  };
+  // No score group for the type: the note below says why, so the heading and the intro stay out.
+  $("cap-regions-title").hidden = !g;
+  $("cap-scores-intro").hidden = !g;
+  const wasOpen = box.querySelector("details")?.open;
+  const rest = others.slice(4);
+  box.replaceChildren(
+    ...(others.length ? [h("div", { class: "cell-grid" }, others.slice(0, 4).map(cell))] : []),
+    ...(rest.length ? [h("details", { class: "fold", open: wasOpen ? "" : null }, h("summary", {}, t("cap.allRegions", { total: others.length })),
+      h("div", { class: "cell-grid" }, rest.map(cell)))] : []));
   if (g && !scores.length && !d.errors.scores) box.append(h("span", { class: "muted" }, t("cap.noScores")));
-  // A type with no score group (its family is not monitored, or its score is still pending) has no chips. Say so here,
-  // so the section is not empty; the note below says why. A failed score request keeps its own error message instead.
-  if (!g && !d.errors.scores) box.append(h("span", { class: "muted" }, t("cap.scoreNone", { type: d.type })));
+
   setReloading(box, cap.loading);
+}
+
+// One quiet line under the filters: the scored GPU families this Region does not sell, and a way to see where they are sold.
+function renderNotSold() {
+  const el = $("cap-not-sold");
+  const region = $("cap-region").value;
+  const families = [...new Set(knownGroups().map((g) => g.family))].sort(compareFamilies);
+  const here = new Set(cap.offered.map(familyOf));
+  const missing = cap.typesRegion === region && cap.offered.length ? families.filter((f) => !here.has(f)) : [];
+  el.hidden = !missing.length;
+  if (!missing.length) { el.replaceChildren(); return; }
+  el.replaceChildren(t("cap.notSold", { region: regionLabel(region, true), families: fmtList(missing) }), " ",
+    h("button", { type: "button", class: "linklike", id: "cap-where" }, t("cap.whereSold")));
+}
+
+// The summary card: the Spot score of the chosen Region, and the cheapest zone's Spot price (the On-Demand price is renderOdPrice).
+function renderCapSummary() {
+  const d = cap.data;
+  const scoreEl = $("cap-stat-score"), spotEl = $("cap-stat-spot");
+  if (!d) { scoreEl.textContent = spotEl.textContent = cap.loading ? t("common.loading") : ""; return; }
+  const v = d.score?.group?.scores?.[d.region];
+  if (typeof v === "number") scoreEl.replaceChildren(h("span", { class: `score ${scoreClass(v)}` }, v), h("small", {}, ` ${scoreWord(v)}`));
+  else scoreEl.replaceChildren(h("span", { class: "muted", title: t("cap.scoreNone", { type: d.type }) }, "–"), h("span", { class: "stat-sub" }, t("cap.notScored")));
+  const priced = Object.entries(d.prices || {}).map(([az, p]) => [az, Number(p)]).filter(([, p]) => Number.isFinite(p) && p > 0).sort((a, b) => a[1] - b[1]);
+  if (!priced.length) { spotEl.replaceChildren(h("span", { class: "muted" }, t("cap.noPrice"))); return; }
+  const [az, price] = priced[0];
+  const usd = odUsd(d.od);
+  const pct = usd === null ? "" : ` · ${t("price.pctOd", { percent: fmtPercent(percentOf(price, usd)) }).replace(/^\(|\)$/g, "")}`;
+  spotEl.replaceChildren(fmtMoney(price, d.currency, 4), h("small", {}, ` ${t("price.perHour")}`), h("span", { class: "stat-sub" }, `${az}${pct}`));
 }
 
 // "On-Demand list price: $x/hour" for the chosen Region and type, or "Not available" when AWS lists none.
@@ -1909,7 +1967,10 @@ function renderOdPrice() {
   if (!d || (cap.loading && !d.od)) { line.textContent = cap.loading ? t("common.loading") : ""; return; }
   if (d.errors.od) { line.textContent = t("cap.failOdPrice", { error: d.errors.od.message }); return; }
   const usd = odUsd(d.od);
-  line.textContent = usd === null ? t("price.odMissing") : t("price.odLine", { price: fmtMoney(usd, d.od.currency, 4) });
+  // One freshness label for the tab (top right); the price list's own age is a tooltip on the price.
+  line.title = joinSentences([t("price.odInfo"), freshInfo([d.odStamp]).text]);
+  if (usd === null) { line.textContent = t("price.odMissing"); return; }
+  line.replaceChildren(fmtMoney(usd, d.od.currency, 4), h("small", {}, ` ${t("price.perHour")}`));
 }
 
 // The Spot price of a zone, with its share of the On-Demand list price when that price is known.
@@ -1926,11 +1987,14 @@ function spotPriceCell(az) {
 function renderCapacity() {
   if (!limits) return;
   const region = $("cap-region").value;
-  $("cap-title").textContent = t("cap.title", { region: regionLabel(region) });
-  if (cap.typesRegion) fillPoints($("cap-type-note"), cap.typesErr ? "" : typeNoteText(cap.offered, shownTypes(cap.offered)));
+  $("cap-title").textContent = t("cap.titleNoRegion");
+  const shownType = $("cap-type").value;
+  $("cap-zones-title").textContent = shownType ? t("cap.zonesTitleFor", { type: shownType }) : t("cap.zonesTitle");
+  renderNotSold();
   renderCapScores();
   renderInfo();
   renderOdPrice();
+  renderCapSummary();
   renderTestPanel();
   setRefreshBusy("cap-refresh", cap.loading);
   setRefreshNote("cap-refresh-note", cap.data ? cap.data.blocked : 0);
@@ -1955,7 +2019,10 @@ function renderCapacity() {
     ...failed.map(([k, key]) => errorAlert(t(key, { error: d.errors[k].message }), retry)));
   if (cap.loading) { setReloading(table, true); return; }
   // List only the zones that offer the type; if that lookup failed, fall back to every zone with a price.
-  const azs = [...new Set([...Object.keys(d.prices), ...(d.zones || [])])].filter((az) => !d.zones || d.zones.includes(az)).sort();
+  // Cheapest Spot price first; zones without a price last, by name.
+  const priceOf = (az) => (Number.isFinite(Number(d.prices[az])) ? Number(d.prices[az]) : Infinity);
+  const azs = [...new Set([...Object.keys(d.prices), ...(d.zones || [])])].filter((az) => !d.zones || d.zones.includes(az))
+    .sort((a, b) => priceOf(a) - priceOf(b) || a.localeCompare(b));
   body.replaceChildren(...azs.map((az) => h("tr", {},
     h("th", { scope: "row", "data-label": t("col.zone") }, az),
     h("td", { "data-label": t("cap.colPrice") }, spotPriceCell(az)),
@@ -2010,35 +2077,76 @@ function fillTestTargets() {
 // "Test launches today: 37 of 100 (all users). You: 4 of 50. The counts reset at ...". A count is null when its limit is off.
 const countOf = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
 function todayParts(today) {
-  if (!today || typeof today !== "object") return { text: "", allFull: false, userFull: false, reset: "" };
+  if (!today || typeof today !== "object") return { text: "", short: "", allFull: false, userFull: false, reset: "" };
   const all = countOf(today.all), allMax = countOf(today.allLimit), user = countOf(today.user), userMax = countOf(today.userLimit);
   const reset = dailyResetText(today.resetAt);
   const text = joinSentences([all !== null && allMax ? t("tl.todayAll", { used: all, max: allMax }) : "",
     user !== null && userMax ? t("tl.todayYou", { used: user, max: userMax }) : "", (allMax || userMax) ? t("tl.resets", { time: reset }) : ""]);
-  return { text, allFull: all !== null && Boolean(allMax) && all >= allMax, userFull: user !== null && Boolean(userMax) && user >= userMax, reset };
+  const mine = user !== null && userMax ? t("tl.todayYou", { used: user, max: userMax }) : all !== null && allMax ? t("tl.todayAll", { used: all, max: allMax }) : "";
+  return { text, short: mine, allFull: all !== null && Boolean(allMax) && all >= allMax, userFull: user !== null && Boolean(userMax) && user >= userMax, reset };
+}
+
+// What to test: two radios built from the type chosen at the top (its score group, where EC2 picks a size; or that type alone),
+// and a select for any other size or type. The hidden #tl-target holds the choice; picking in one control clears the other.
+function syncTargetRadios() {
+  const type = $("cap-type").value;
+  const g = groupOfType(type);
+  const groupVal = g && g.sizes.some((x) => cap.offered.includes(x)) ? `group:${g.key}` : "";
+  const typeVal = type ? `type:${type}` : "";
+  const radios = [[$("tl-kind-group"), groupVal, groupVal ? t("tl.anySize", { group: groupName(g) }) : ""],
+    [$("tl-kind-type"), typeVal, typeVal ? t("tl.oneSize", { type }) : ""]];
+  const cur = $("tl-target").value;
+  for (const [el, value, text] of radios) {
+    el.value = value;
+    el.parentElement.hidden = !value;
+    el.checked = Boolean(value) && cur === value;
+    el.disabled = $("tl-target").disabled;
+    el.nextElementSibling.textContent = text;
+  }
+  // The other choices: everything in the full list except the two above.
+  const skip = new Set(radios.map(([, v]) => v));
+  const other = $("tl-other");
+  const chosenOther = cur && !skip.has(cur) ? cur : "";
+  const groupsOut = [...$("tl-target").children].map((node) => {
+    if (node.tagName !== "OPTGROUP") return null;
+    const opts = [...node.children].filter((o) => !skip.has(o.value)).map((o) => h("option", { value: o.value }, o.textContent));
+    return opts.length ? h("optgroup", { label: node.label }, opts) : null;
+  }).filter(Boolean);
+  other.replaceChildren(h("option", { value: "" }, t("tl.otherPlaceholder")), ...groupsOut);
+  other.value = chosenOther;
+  other.disabled = $("tl-target").disabled || !groupsOut.length;
+  other.classList.toggle("is-chosen", Boolean(chosenOther));
 }
 
 function renderTestPanel() {
   const on = Boolean(limits.probeEnabled);
   $("tl-off").hidden = on;
-  for (const id of ["tl-form", "tl-today", "tl-observed-wrap", "cap-probe-note"]) $(id).hidden = !on;
-  if (!on) { $("tl-note").hidden = true; $("tl-result").replaceChildren(); return; }
+  for (const id of ["tl-form", "tl-today", "tl-observed-wrap"]) $(id).hidden = !on;
+  if (!on) { $("tl-note").hidden = true; $("cap-probe-note").hidden = true; $("tl-result").replaceChildren(); return; }
   const region = $("cap-region").value;
+  $("tl-title").textContent = t("tl.titleIn", { region: regionLabel(region, true) });
+  syncTargetRadios();
   const spotOpt = $("tl-market").querySelector("option[value=spot]");
   spotOpt.hidden = spotOpt.disabled = limits.spotProbeEnabled === false;
   if (limits.spotProbeEnabled === false) $("tl-market").value = "on-demand";
   const p = cap.data && cap.data.region === region ? cap.data.probes : null;
   const noVpc = (p && p.defaultVpc === false) || cap.noVpc.has(region);
   const day = todayParts(cap.today);
-  $("tl-today").textContent = day.text;
+  // The line shows the user's own count; the full sentence (all users, reset time) is its tooltip.
+  $("tl-today").textContent = day.short;
+  if (day.text) $("tl-today").setAttribute("title", day.text); else $("tl-today").removeAttribute("title");
   const note = noVpc ? t("tl.noVpc") : day.allFull ? t("tl.capAll", { reset: day.reset }) : day.userFull ? t("tl.capYou", { reset: day.reset }) : "";
   fillPoints($("tl-note"), note);
   $("tl-note").hidden = !note;
   const run = $("tl-run");
   if (!run.hasAttribute("aria-busy")) run.disabled = cap.testing || !$("tl-target").value || noVpc || day.allFull || day.userFull;
   if (note) run.setAttribute("aria-describedby", "tl-note"); else run.removeAttribute("aria-describedby");
-  fillPoints($("cap-probe-note"), t("cap.probeNote", { count: limits.cooldownMinutes }));
   const last = cap.results.get(region);
+  // The repeat-test rule is a tooltip on the button; the sentence shows only next to a reused (cached) result.
+  const probeNote = t("cap.probeNote", { count: limits.cooldownMinutes });
+  run.setAttribute("title", probeNote.replace(/\n/g, " "));
+  $("cap-probe-note").hidden = !(last && last.r && last.r.cached);
+  fillPoints($("cap-probe-note"), probeNote);
   $("tl-result").replaceChildren(...(last ? [testResult(last, region)] : []));
   renderObserved(p);
 }
@@ -3006,7 +3114,7 @@ const signalText = (s) => (s.signal === "capacity-block"
 // A Spot score alert names its score group (the type it is stored with in the title); a Capacity Block alert its type.
 const alertTarget = (s) => (s.signal === "spot-score" ? (groupOfType(s.instanceType) ? groupName(groupOfType(s.instanceType)) : s.instanceType) : s.instanceType);
 // The state EC2 checks report. "rejected" carries a reason code; an unknown reason shows the raw code.
-const ALERT_STATE = { "available": () => t("alerts.stateAvailable"), "not-available": () => t("alerts.stateUnavailable"), "waiting": () => t("alerts.statePending") };
+const ALERT_STATE = { "available": () => t("alerts.stateAvailable"), "not-available": () => t("alerts.stateUnavailable"), "waiting": () => t("alerts.statePending"), "not-scored": () => t("alerts.stateNotScored") };
 const ALERT_REASON = {
   "cb-invalid-duration": () => t("alerts.reasonDuration"), "cb-unsupported": () => t("alerts.reasonUnsupported"), "cb-invalid-count": () => t("alerts.reasonCount"),
   "cb-unsupported-type": () => t("alerts.reasonUnsupportedType"), "cb-invalid-request": () => t("alerts.reasonInvalid"),
@@ -3298,8 +3406,8 @@ function onTabKey(ev) {
 // Each label shows "Updating..." while its block loads, else the text worked out from the stamps of its answers.
 const FRESH = [
   { id: "cmp-fresh", busy: () => scoresLoading(), stamps: () => shownKeys().map((k) => cmp.sg.at[k]) },
-  { id: "cap-fresh", busy: () => cap.loading, stamps: () => cap.data?.stamps },
-  { id: "cap-od-fresh", busy: () => cap.loading, stamps: () => [cap.data?.odStamp] },
+  // One time in the title row: the age of the oldest answer, not a range.
+  { id: "cap-fresh", busy: () => cap.loading, stamps: () => oldestStamp(cap.data?.stamps) },
   { id: "q-fresh", busy: () => quotas.loading, stamps: () => (quotaData() ? quotas.stamps : []) },
 ];
 function renderFresh() {
@@ -3499,7 +3607,7 @@ function setUpApp() {
   $("cmp-empty-all").addEventListener("click", () => {
     cmpFamMs.set(cmpFamMs.options());
     onFamiliesChange();
-    $("cmp-families-button").focus();
+    $("cmp-families").querySelector("button")?.focus();
   });
   $("cmp-detail").addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape") return;
@@ -3513,6 +3621,25 @@ function setUpApp() {
   $("cap-refresh").addEventListener("click", () => { if (cap.loading) return; loadTab("capacity", true); });
   $("cap-edit-list").addEventListener("click", () => openListEditor(cap.offered, () => { fillCapTypes(); loadTab("capacity"); }));
   $("tl-target").addEventListener("change", () => renderTestPanel());
+  for (const id of ["tl-kind-group", "tl-kind-type"]) $(id).addEventListener("change", (ev) => {
+    if (!ev.target.checked || !ev.target.value) return;
+    $("tl-target").value = ev.target.value;
+    renderTestPanel();
+  });
+  $("tl-other").addEventListener("change", () => {
+    // Back to the placeholder: return to the default choice for the type at the top, so what is shown is what is tested.
+    $("tl-target").value = $("tl-other").value || defaultTarget($("cap-type").value);
+    renderTestPanel();
+  });
+  $("cap-not-sold").addEventListener("click", (ev) => { if (ev.target.id === "cap-where") selectTab("compare", true); });
+  $("tl-jump").addEventListener("click", () => { $("tl-section").scrollIntoView({ block: "start", behavior: "smooth" }); $("tl-run").focus({ preventScroll: true }); });
+  // A Region in the "Other Regions" list switches the Region and keeps the type.
+  $("cap-scores").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-region]");
+    if (!b || b.dataset.region === $("cap-region").value) return;
+    $("cap-region").value = b.dataset.region;
+    $("cap-region").dispatchEvent(new Event("change", { bubbles: true }));
+  });
   $("tl-market").addEventListener("change", () => renderTestPanel());
   $("tl-run").addEventListener("click", runTest);
   $("cli-copy").addEventListener("click", copyReserve);

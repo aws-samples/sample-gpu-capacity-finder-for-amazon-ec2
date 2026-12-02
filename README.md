@@ -65,7 +65,10 @@ Pass each setting with `-c key=value`. Pass the same settings on each deploy. Th
 |---|---|---|
 | `stackName` | `gpu-capacity-finder` | Up to 40 letters, digits, and hyphens, starting with a letter, without `aws`, `amazon`, or `cognito` |
 | `excludeRegions` | none | Up to 40 enabled Regions to leave out of the features. `us-east-1` is refused because Spot score requests go to its endpoint |
-| `spotScoreFamilies` | `g6e.*`, `g7.*`, `g7e.*`, `p5.*`, `p5e.*`, `p5en.*`, `p6-b200.*`, `p6-b300.*` | Up to 20 patterns for the families that get Spot scores. See [Choose the Spot score families](#choose-the-spot-score-families) |
+| `spotScoreGenerations` | `3` | 1 to 10. The newest generations of each family letter (`g`, `p`, `trn`) that get Spot scores. See [Choose the Spot score families](#choose-the-spot-score-families) |
+| `spotScoreMinGeneration` | `g=6,p=5,trn=2` | The oldest generation of each letter that gets Spot scores. A letter that you leave out keeps its default |
+| `spotScoreExclude` | `g6.*,g6f.*,trn2.3xlarge` | Instance-type patterns left out of the Spot scores. Can be empty |
+| `spotScoreFamilies` | automatic | Optional. Up to 20 patterns that replace the automatic choice with a fixed list. Cannot be combined with the three settings above |
 | `spotScoreConfigsPerDay` | `40` | 1 to 100. Most different Spot score request configurations in use in 24 hours |
 | `spotScoreCacheMinutes` | `15` | 15 to 240. Minutes a score stays current |
 | `enableTestLaunch` | `true` | `false` removes the test launch, its permissions, and the cleanup and teardown functions |
@@ -88,16 +91,24 @@ The features use the commercial Regions your account has enabled, minus `exclude
 
 ### Choose the Spot score families
 
-AWS restricts how many different Spot placement score requests an account can make in 24 hours, and everything in the account shares that restriction. Each scored family costs one request per GPU count and per 10 Regions that sell it. Scoring each GPU type in each Region would exceed it, so list only the GPU families you need in `spotScoreFamilies`. To change the default list, pass the full list, quoted for your shell:
+AWS restricts how many different Spot placement score requests an account can make in 24 hours, and everything in the account shares that restriction. Each scored family costs one request per accelerator count and per 10 Regions that sell it. Scoring each GPU type in each Region would exceed it, so the sample scores only the newest generations.
+
+By default the sample chooses the families itself. Once a day it reads which `g`, `p`, and `trn` instance types EC2 offers in your enabled Regions and keeps the newest `spotScoreGenerations` generations of each letter, from `spotScoreMinGeneration` upward, minus the types in `spotScoreExclude`. When AWS launches a new generation, the oldest generation of the window leaves and the new one joins at the next daily update, with no change or redeploy. The defaults score `g` from `g6`, `p` from `p5`, and `trn` from `trn2`, and leave out `g6`, `g6f`, and `trn2.3xlarge`. The minimums are a choice for the current generations; change them with `-c`, quoted for your shell:
 
 ```bash
-./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,p6-b200.*'
+./deploy.sh -c 'spotScoreGenerations=3' -c 'spotScoreMinGeneration=g=6,p=5,trn=2' -c 'spotScoreExclude=g6.*,g6f.*,trn2.3xlarge'
 ```
 
-Each pattern starts with a `g` or `p` family letter and its generation digit and contains a dot, star, or question mark, such as `g6e.*` or `p5*`. Patterns without the digit, such as `g*`, are refused.
+To use a fixed list instead, set `spotScoreFamilies`. Each pattern starts with a `g`, `p`, or `trn` family letter and its generation digit and contains a dot, star, or question mark, such as `g6e.*` or `p5*`. Patterns without the digit, such as `g*`, are refused.
 
-- **Updates automatically.** A new size of a scored family, and a Region that you enable or that starts to sell a size, join their score group at the next daily update. Supply, prices, quotas, test launches, and Capacity Blocks cover each GPU family and pick up new families on their own.
-- **Needs a change and a redeploy.** A new family gets no Spot score until you add it to `spotScoreFamilies` and deploy again.
+```bash
+./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,trn2.*'
+```
+
+- **Updates automatically.** A new size or generation of a scored family, and a Region that you enable or that starts to sell a size, join their score group at the next daily update. Supply, prices, quotas, test launches, and Capacity Blocks cover each GPU and Trainium family and pick up new families on their own.
+- **Needs a change and a redeploy** only when you change the rule or use a fixed `spotScoreFamilies` list; with a fixed list, a new family gets no Spot score until you add it.
+
+A Region that you must opt in to (for example `ap-east-1`) must be enabled in your account first. See [Specify which AWS Regions your account can use](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html). The sample reads only enabled Regions.
 
 See [How Spot scores stay current](docs/admin-guide.md#how-spot-scores-stay-current) for the refresh cycle.
 
@@ -146,7 +157,7 @@ Use one deployment of this sample per AWS account. The probe resources use fixed
 
 ## Security
 
-Each AWS Identity and Access Management (IAM) role is scoped to its function. The API function has read-only Amazon EC2, Service Quotas, CloudWatch, and Price List actions. Its test launch permissions require the probe tag, `g*` or `p*` instance types, Amazon-owned images, and the tagged probe security group. No role can create Capacity Reservations or buy Capacity Blocks. The [administrator guide](docs/admin-guide.md#security-notes) lists each permission.
+Each AWS Identity and Access Management (IAM) role is scoped to its function. The API function has read-only Amazon EC2, Service Quotas, CloudWatch, and Price List actions. Its test launch permissions require the probe tag, `g*`, `p*`, or `trn*` instance types, Amazon-owned images, and the tagged probe security group. No role can create Capacity Reservations or buy Capacity Blocks. The [administrator guide](docs/admin-guide.md#security-notes) lists each permission.
 
 See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
 

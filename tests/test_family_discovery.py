@@ -46,11 +46,11 @@ def ec2_stub(region="us-east-1"):
 
 
 # --------------------------------------------------------- the tracked rule
-# Every family whose letters are "g" or "p" followed by the generation digit. A name whose letters
-# are another group (gr6, trn2, inf2, vt1, dl1) never qualifies.
+# Every family whose letters are "g", "p" or "trn" followed by the generation number (Trainium from
+# generation 2). A name whose letters are another group (gr6, inf2, vt1, dl1) never qualifies.
 TRACKED = ["g4dn", "g5", "g5g", "g6", "g6e", "g6f", "g7", "g7e", "g10", "p3dn", "p4d", "p4de", "p5", "p5en",
-           "p6-b200", "p6e-gb200", "p7"]
-UNTRACKED = ["gr6", "trn2", "inf2", "vt1", "dl1", "m5", "pz1", "g", "p"]
+           "p6-b200", "p6e-gb200", "p7", "p7-rubin", "trn2", "trn3", "trn10"]
+UNTRACKED = ["gr6", "trn1", "trn1n", "trn", "inf2", "vt1", "dl1", "m5", "pz1", "g", "p"]
 
 
 @pytest.mark.parametrize("family", TRACKED)
@@ -90,8 +90,8 @@ def test_patterns_match_like_fnmatch(itype, pattern, expected):
 def test_the_filter_and_iam_values_cover_the_rule():
     # An EC2 filter and an IAM StringLike condition cannot express "a digit follows", so both get
     # the coarse wildcards; every caller narrows the answer with the rule itself.
-    assert families.WILDCARDS == ("g*", "p*")
-    assert families.filter_values() == ["g*", "p*"]
+    assert families.WILDCARDS == ("g*", "p*", "trn*")
+    assert families.filter_values() == ["g*", "p*", "trn*"]
     for family in TRACKED:
         assert any(fnmatch.fnmatchcase(f"{family}.xlarge", p) for p in families.filter_values()), family
 
@@ -101,7 +101,7 @@ def test_api_and_alerts_use_the_one_rule(monkeypatch):
     for itype in ("p3dn.24xlarge", "p4de.24xlarge", "p5en.48xlarge", "p7.48xlarge", "g4dn.xlarge", "g6e.xlarge",
                   "g7e.8xlarge", "g5.xlarge"):
         assert api.matches_families(itype), itype
-    for itype in ("trn2.48xlarge", "inf2.xlarge", "pz1.large", "gr6.4xlarge"):
+    for itype in ("trn1.32xlarge", "inf2.xlarge", "pz1.large", "gr6.4xlarge"):
         assert not api.matches_families(itype), itype
     assert api.scored("g5.xlarge") and not api.scored("g6e.xlarge")
     # A Spot score alert needs a scored type; the page set alone is not enough.
@@ -112,7 +112,7 @@ def test_api_and_alerts_use_the_one_rule(monkeypatch):
 
 def test_an_old_cache_item_built_for_other_patterns_is_not_read(monkeypatch):
     # The deploy that introduced the rule changes the tag, so every stored item is fetched again.
-    assert api.tracked_tag() == "gpu:g*,p*"
+    assert api.tracked_tag() == "gpu:g*,p*,trn*"
     old = {"cacheKey": "offerings#us-east-1", "data": "{}", "zones": "{}", "patterns": "g6+,p4+", "expires": 2_000_000_100}
     assert api._parse_offering_item(old, 2_000_000_000) is None
 
@@ -141,7 +141,7 @@ def test_one_region_call_serves_the_tracked_types_and_the_accelerator_families(m
         {"InstanceType": "p5.48xlarge", "LocationType": "availability-zone", "Location": "us-east-1a"},
         {"InstanceType": "p3dn.24xlarge", "LocationType": "availability-zone", "Location": "us-east-1a"},
         {"InstanceType": "g5.xlarge", "LocationType": "availability-zone", "Location": "us-east-1a"}]},
-        {"LocationType": "availability-zone", "Filters": [{"Name": "instance-type", "Values": ["g*", "p*"]}]})
+        {"LocationType": "availability-zone", "Filters": [{"Name": "instance-type", "Values": ["g*", "p*", "trn*"]}]})
     s.activate()
     got = api._fetch_region_offerings("us-east-1")
     s.assert_no_pending_responses()
@@ -194,12 +194,13 @@ def test_stored_item_keeps_the_accelerators_and_a_live_entry_without_them_writes
 # ------------------------------------------------ Capacity Block type detection
 def test_is_supported_uses_the_detected_types_else_the_family_fallback():
     assert "p4de" in cb.FAMILIES
-    assert cb.is_supported("trn1.2xlarge", None) and cb.is_supported("p4de.24xlarge", None)
+    assert cb.is_supported("trn2.48xlarge", None) and cb.is_supported("p4de.24xlarge", None)
+    assert not cb.is_supported("trn1.2xlarge", None)
     assert not cb.is_supported("g6e.xlarge", None)
-    # Detected lists are per type and per Region: trn1.2xlarge and trn2 in us-east-1 are not supported.
-    detected = ["p5.48xlarge", "trn1.32xlarge"]
-    assert cb.is_supported("trn1.32xlarge", detected) and not cb.is_supported("trn1.2xlarge", detected)
-    assert not cb.is_supported("trn2.48xlarge", detected) and not cb.is_supported(None, detected)
+    # Detected lists are per type and per Region: trn2.3xlarge and trn3 in us-east-1 are not supported.
+    detected = ["p5.48xlarge", "trn2.48xlarge"]
+    assert cb.is_supported("trn2.48xlarge", detected) and not cb.is_supported("trn2.3xlarge", detected)
+    assert not cb.is_supported("trn3.48xlarge", detected) and not cb.is_supported(None, detected)
     assert not cb.is_supported("p5.48xlarge", [])
 
 

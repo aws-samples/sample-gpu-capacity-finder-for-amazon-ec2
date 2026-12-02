@@ -576,3 +576,13 @@ def test_a_size_without_a_known_group_keeps_its_name(table, sns, groups, monkeyp
     status, body = call("POST", "/api/subscriptions", body={**SPOT, "instanceType": "g6e.24xlarge"})
     assert status == 200 and body["subscription"]["instanceType"] == "g6e.24xlarge"
     assert call("POST", "/api/subscriptions", body={**SPOT, "instanceType": "g6e.12xlarge"})[0] == 200
+
+
+def test_an_alert_for_a_type_that_is_no_longer_scored_says_so(table, sns, monkeypatch):
+    expect_subscribe(sns)
+    sns.activate()
+    assert call("POST", "/api/subscriptions", body=SPOT)[0] == 200
+    # The window moved (a newer generation came): p5 is no longer in the scored families.
+    monkeypatch.setattr(api, "SPOT_SCORE_FAMILIES", ["g6e.*"])
+    status, body = call("GET", "/api/subscriptions")
+    assert status == 200 and body["subscriptions"][0]["state"] == "not-scored" and body["subscriptions"][0]["reason"] is None

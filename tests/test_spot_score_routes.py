@@ -188,7 +188,7 @@ def test_a_refused_repeat_is_blocked_and_reported(env):
 def test_a_region_that_sells_a_group_size_but_is_not_a_member_waits_for_the_daily_update(env):
     t, world, _, _ = env
     # The API's offering item of eu-west-1 lists g6e.12xlarge (a g6e/4 size); it is not in g6e/4 yet.
-    t.items["offerings#eu-west-1"] = {"cacheKey": "offerings#eu-west-1", "patterns": "gpu:g*,p*",
+    t.items["offerings#eu-west-1"] = {"cacheKey": "offerings#eu-west-1", "patterns": "gpu:g*,p*,trn*",
                                       "data": json.dumps({"g6e": ["g6e.12xlarge", "g6e.xlarge"]}), "zones": "{}",
                                       "fetchedAt": "t0", "expires": NOW + 3600}
     body = call("/api/spot-scores")[1]
@@ -200,7 +200,7 @@ def test_a_region_that_sells_a_group_size_but_is_not_a_member_waits_for_the_dail
 
 
 def offering_item(t, region, types):
-    t.items[f"offerings#{region}"] = {"cacheKey": f"offerings#{region}", "patterns": "gpu:g*,p*",
+    t.items[f"offerings#{region}"] = {"cacheKey": f"offerings#{region}", "patterns": "gpu:g*,p*,trn*",
                                       "data": json.dumps({"g6e": [x for x in types if x.startswith("g6e.")],
                                                           "p5": [x for x in types if x.startswith("p5.")]}),
                                       "zones": "{}", "fetchedAt": "t0", "expires": NOW + 3600}

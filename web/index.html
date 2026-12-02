@@ -74,7 +74,10 @@
               <button id="cmp-refresh" type="button" class="ghost" data-i18n="action.refresh">Refresh</button>
             </div>
           </div>
-          <ul class="muted intro intro-list" id="cmp-intro"></ul>
+          <p class="muted" id="cmp-families-note"></p>
+          <details class="fold"><summary data-i18n="cmp.howTo">How to read these scores</summary>
+            <ul class="muted intro intro-list" id="cmp-intro"></ul>
+          </details>
           <div id="cmp-empty" class="card empty-state" hidden>
             <p data-i18n="cmp.noFamilySelected">No instance family selected. Choose at least one family to see its Spot scores.</p>
             <button id="cmp-empty-all" type="button" data-i18n="cmp.selectAllFamilies">Select all families</button>
@@ -121,85 +124,96 @@
       <!-- 2. On-Demand and Spot -->
       <div role="tabpanel" id="panel-capacity" aria-labelledby="tab-capacity" tabindex="0" hidden>
         <section>
-          <div class="panel-head">
-            <h2 id="cap-title" data-i18n="cap.titleNoRegion">On-Demand and Spot capacity</h2>
-            <div class="panel-tools">
-              <div class="panel-filters">
-                <label class="tool-field w-region" for="cap-region"><span class="field-label" data-i18n="field.region">Region</span><select id="cap-region"></select></label>
-                <label class="tool-field w-type" for="cap-type"><span class="field-label" data-i18n="field.instanceType">Instance type</span><select id="cap-type"></select></label>
-                <button id="cap-edit-list" type="button" class="ghost w-button" data-i18n="list.edit">Edit instance list</button>
-              </div>
+          <div class="panel-head head-inline">
+            <h2 id="cap-title" data-i18n="cap.titleNoRegion">On-Demand and Spot</h2>
+            <div class="panel-tools no-filters with-fresh">
               <span id="cap-fresh" class="badge fresh"></span>
               <span class="info-wrap">
                 <button id="cap-info" type="button" class="info" aria-expanded="false" aria-controls="cap-info-pop" data-i18n-attr="aria-label:fresh.infoLabel" aria-label="About these times"></button>
                 <span id="cap-info-pop" class="popover" role="note" hidden></span>
               </span>
-              <button id="cap-refresh" type="button" class="ghost" data-i18n="action.refresh">Refresh</button>
+              <button id="cap-refresh" type="button" class="ghost with-icon" aria-busy="false"><svg class="ic ic-refresh" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.95 16.95A7 7 0 1 1 19 12"/><path d="M16.5 9.5 19 12l2.5-2.5"/></svg><span data-i18n="action.refresh">Refresh</span></button>
+            </div>
+            <div class="panel-filters head-filters">
+              <label class="tool-field w-region" for="cap-region"><span class="field-label" data-i18n="field.region">Region</span><select id="cap-region"></select></label>
+              <label class="tool-field w-type" for="cap-type"><span class="field-label" data-i18n="field.instanceType">Instance type</span><select id="cap-type"></select></label>
+              <button id="cap-edit-list" type="button" class="ghost with-icon" aria-haspopup="dialog"><svg class="ic" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5l1.75 1.75L8 5M3 12l1.75 1.75L8 10.5M3 17.5l1.75 1.75L8 16M11 6.5h10M11 12h10M11 17.5h10"/></svg><span data-i18n="list.edit">Edit instance list</span></button>
             </div>
           </div>
-          <p class="muted note" id="cap-type-note"></p>
+          <p class="muted not-sold" id="cap-not-sold" hidden></p>
           <p class="notice refresh-note is-empty" id="cap-refresh-note" role="status"></p>
           <div id="cap-alerts"></div>
-          <p class="od-line" id="cap-od">
-            <b id="cap-od-text"></b>
-            <span id="cap-od-fresh" class="badge fresh"></span>
-            <small class="muted" data-i18n="price.odInfo">Reference list price for Linux in this Region. Your price can differ with discounts, Savings Plans or taxes.</small>
-          </p>
 
-          <h3 data-i18n="cap.scoresTitle">Spot score by Region</h3>
-          <p class="muted" id="cap-scores-intro"></p>
-          <p class="muted legend" id="cap-score-legend"></p>
-          <div id="cap-scores" class="chips" aria-live="polite"></div>
-          <p class="muted note" id="cap-scores-note"></p>
+          <div class="cap-summary" id="cap-summary">
+            <div class="stat"><span class="stat-label" data-i18n="cap.statScore">Spot score here</span><b id="cap-stat-score" class="stat-value"></b></div>
+            <div class="stat"><span class="stat-label" data-i18n="price.odLabel">On-Demand list price</span><b id="cap-od-text" class="stat-value"></b></div>
+            <div class="stat"><span class="stat-label" data-i18n="cap.statSpot">Spot from</span><b id="cap-stat-spot" class="stat-value"></b></div>
+            <button id="tl-jump" type="button" class="ghost tl-jump" data-i18n="cap.jumpTest">Test launch ↓</button>
+          </div>
 
-          <div id="tl-section" class="tl-section">
-            <h3 data-i18n="tl.title">Test launch</h3>
-            <p class="muted" data-i18n="tl.intro">A test launch asks EC2 for one instance in this Region's default VPC and terminates it right away. Choose a score group to let EC2 pick the size and the zone, or choose one size.</p>
-            <p class="muted" id="tl-off" hidden data-i18n="cap.probesOff">Test launches are turned off in this deployment.</p>
-            <div class="tl-form" id="tl-form">
-              <label class="tool-field tl-target" for="tl-target"><span class="field-label" data-i18n="tl.what">What to test</span><select id="tl-target"></select></label>
-              <label class="tool-field tl-market" for="tl-market"><span class="field-label" data-i18n="probe.dlgMarket">Market</span>
-                <select id="tl-market">
-                  <option value="on-demand" data-i18n="probe.modeOd">On-Demand</option>
-                  <option value="spot" data-i18n="probe.modeSpot">Spot</option>
-                </select>
-              </label>
-              <button id="tl-run" type="button" data-i18n="probe.test">Test launch</button>
-            </div>
-            <p class="muted tl-today" id="tl-today" role="status"></p>
-            <p class="notice" id="tl-note" role="status" hidden></p>
-            <div id="tl-result" aria-live="polite"></div>
-            <div id="tl-observed-wrap">
-              <h4 data-i18n="tl.observedTitle">Test launches in this Region, last 24 hours, all users</h4>
-              <div class="scroll">
-                <table id="tl-observed" class="cards-sm">
+          <div class="cap-split">
+            <div class="cap-main">
+              <div class="zones-head">
+                <h3 id="cap-zones-title" data-i18n="cap.zonesTitle">Availability Zones</h3>
+                <span class="info-wrap">
+                  <button id="spot-info" type="button" class="info" aria-expanded="false" aria-controls="spot-info-pop" data-i18n-attr="aria-label:price.spotInfoLabel" aria-label="About Spot prices"></button>
+                  <span id="spot-info-pop" class="popover" role="note" hidden></span>
+                </span>
+              </div>
+              <div class="scroll" id="cap-table-wrap">
+                <table id="cap-table" class="cards-sm">
                   <thead><tr>
-                    <th data-i18n="tl.colWhat">Tested</th><th data-i18n="probe.dlgMarket">Market</th><th data-i18n="tl.colResults">Results</th>
-                    <th data-i18n="tl.colLanded">Launched in</th><th data-i18n="tl.colLast">Latest</th>
+                    <th data-i18n="col.zone">Zone</th>
+                    <th data-i18n="cap.colPrice">Spot price / hr</th>
+                    <th><span class="sr-only" data-i18n="col.action">Action</span></th>
                   </tr></thead>
                   <tbody></tbody>
                 </table>
               </div>
-            </div>
-            <p class="muted" id="cap-probe-note"></p>
-          </div>
 
-          <div class="zones-head">
-            <h3 data-i18n="cap.zonesTitle">Availability Zones</h3>
-            <span class="info-wrap">
-              <button id="spot-info" type="button" class="info" aria-expanded="false" aria-controls="spot-info-pop" data-i18n-attr="aria-label:price.spotInfoLabel" aria-label="About Spot prices"></button>
-              <span id="spot-info-pop" class="popover" role="note" hidden></span>
-            </span>
-          </div>
-          <div class="scroll" id="cap-table-wrap">
-            <table id="cap-table" class="cards-sm">
-              <thead><tr>
-                <th data-i18n="col.zone">Zone</th>
-                <th data-i18n="cap.colPrice">Spot price / hr</th>
-                <th><span class="sr-only" data-i18n="col.action">Action</span></th>
-              </tr></thead>
-              <tbody></tbody>
-            </table>
+              <h3 class="regions-title" id="cap-regions-title" data-i18n="cap.scoresTitle">Other Regions</h3>
+              <p class="muted" id="cap-scores-intro"></p>
+              <div id="cap-scores" aria-live="polite"></div>
+              <p class="muted note" id="cap-scores-note"></p>
+            </div>
+
+            <div id="tl-section" class="tl-section tl-card">
+              <h3 id="tl-title" data-i18n="tl.title">Test launch</h3>
+              <p class="muted" data-i18n="tl.intro">Asks EC2 for one instance in this Region's default VPC, then terminates it.</p>
+              <p class="muted" id="tl-off" hidden data-i18n="cap.probesOff">Test launches are turned off in this deployment.</p>
+              <div class="tl-form" id="tl-form">
+                <fieldset class="tl-pick" id="tl-pick">
+                  <legend class="field-label" data-i18n="tl.what">What to test</legend>
+                  <label class="tl-radio"><input type="radio" name="tl-kind" id="tl-kind-group"><span id="tl-kind-group-text"></span></label>
+                  <label class="tl-radio"><input type="radio" name="tl-kind" id="tl-kind-type"><span id="tl-kind-type-text"></span></label>
+                </fieldset>
+                <label class="tl-other" for="tl-other"><span class="field-label" data-i18n="tl.change">Or choose another size or type</span><select id="tl-other"></select></label>
+                <select id="tl-target" hidden aria-hidden="true" tabindex="-1"></select>
+                <label class="tool-field tl-market" for="tl-market"><span class="field-label" data-i18n="probe.dlgMarket">Market</span>
+                  <select id="tl-market">
+                    <option value="on-demand" data-i18n="probe.modeOd">On-Demand</option>
+                    <option value="spot" data-i18n="probe.modeSpot">Spot</option>
+                  </select>
+                </label>
+                <button id="tl-run" type="button" data-i18n="probe.test">Test launch</button>
+              </div>
+              <p class="muted tl-today" id="tl-today" role="status"></p>
+              <p class="notice" id="tl-note" role="status" hidden></p>
+              <div id="tl-result" aria-live="polite"></div>
+              <details id="tl-observed-wrap" class="fold">
+                <summary data-i18n="tl.observedTitle">Test launches in this Region, last 24 hours, all users</summary>
+                <div class="scroll">
+                  <table id="tl-observed" class="cards-sm">
+                    <thead><tr>
+                      <th data-i18n="tl.colWhat">Tested</th><th data-i18n="probe.dlgMarket">Market</th><th data-i18n="tl.colResults">Results</th>
+                      <th data-i18n="tl.colLanded">Launched in</th><th data-i18n="tl.colLast">Latest</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </details>
+              <p class="muted" id="cap-probe-note" hidden></p>
+            </div>
           </div>
         </section>
       </div>

@@ -499,3 +499,116 @@ def test_an_invoke_event_does_not_force_a_daily_update(env):
     counts = run(event={"mode": "daily"})
     assert counts["mode"] == "warm" and counts["updated"] is False
     assert world.calls("DescribeInstanceTypeOfferings") == [] and state(t)["version"] == before["version"]
+
+
+# ------------------------------------------------- the automatic Spot score families
+AUTO_SELLS = {
+    "us-east-1": ["g4dn.xlarge", "g5.xlarge", "g6.xlarge", "g6e.xlarge", "g6e.12xlarge", "g7.2xlarge", "p4d.24xlarge",
+                  "p5.48xlarge", "trn1.32xlarge", "p9.48xlarge"],
+    "us-west-2": ["g6e.12xlarge", "g7.2xlarge", "p7-rubin.48xlarge", "trn2.48xlarge", "trn2.3xlarge", "trn2u.48xlarge",
+                  "trn3.48xlarge"],
+}
+AUTO_GPUS = {"g4dn.xlarge": 1, "g5.xlarge": 1, "g6.xlarge": 1, "g6e.xlarge": 1, "g6e.12xlarge": 4, "g7.2xlarge": 1,
+             "p4d.24xlarge": 8, "p5.48xlarge": 8, "trn1.32xlarge": 16, "p7-rubin.48xlarge": 8, "trn3.48xlarge": 16,
+             "p9.48xlarge": 8}
+
+
+@pytest.fixture
+def auto(monkeypatch, env):
+    import families
+    t, _, clock = env
+    world = World(AUTO_SELLS, AUTO_GPUS, neuron={"trn2.48xlarge": 16, "trn2.3xlarge": 1}, nospot={"p9.48xlarge"})
+    monkeypatch.setattr(su, "client", world.client)
+    monkeypatch.setattr(su, "SCORE_SETTING", families.score_setting({"SPOT_SCORE_MODE": "auto"}))
+    monkeypatch.setattr(su, "SPOT_SCORE_FAMILIES", [])
+    return t, world, clock
+
+
+def test_the_automatic_mode_picks_the_families_from_what_ec2_offers(auto):
+    t, world, _ = auto
+    counts = run()
+    assert counts["mode"] == "bootstrap" and counts["updated"] is True
+    got = state(t)
+    # The newest three generations of g (5, 6, 7 -> from 6: 6 and 7), p (4, 5, 7 -> from 5: 5 and 7; p9 comes
+    # first: 9, 7, 5), trn (1, 2, 3 -> from 2: 2 and 3).
+    assert got["setting"] == ["auto", "generations=3", "min=g=6,p=5,trn=2", "!g6.*", "!g6f.*", "!trn2.3xlarge"]
+    # p9 has no Spot support, but nothing says so yet on the first day, so it takes a slot (the next test drops it).
+    assert got["families"][:-3] == ["g6e.*", "g7.*", "p5.*", "p7-rubin.*", "p9.*", "trn2.*", "trn2u.*", "trn3.*"][:len(got["families"]) - 3]
+    assert "g6.*" not in got["families"] and "g5.*" not in got["families"] and "trn1.*" not in got["families"]
+    assert "!trn2.3xlarge" in got["families"]
+    # The offering lookup asked for every accelerator type once per Region.
+    offers = world.calls("DescribeInstanceTypeOfferings")
+    assert all(kw["Filters"] == [{"Name": "instance-type", "Values": ["g*", "p*", "trn*"]}] for _, kw in offers)
+
+
+def test_the_automatic_groups_use_neuron_counts_and_skip_what_has_no_count_or_no_spot(auto):
+    t, _, _ = auto
+    run()
+    got = state(t)
+    keys = sorted(got["groups"])
+    # trn2.48xlarge is counted from NeuronInfo (16), trn3 from GpuInfo (16); trn2.3xlarge is excluded;
+    # trn2u has no count at all; p9 does not support Spot; g6, g5, g4dn, trn1, p4d are out of the rule.
+    assert "trn2/16" in keys and "trn3/16" in keys and "p7-rubin/8" in keys
+    assert not any(k.startswith(("trn2/1", "trn2u", "p9", "g6/", "g5", "g4dn", "trn1", "p4d")) and k != "trn2/16"
+                   for k in keys)
+    assert "p9.48xlarge" in got["nospot"] and "trn2u.48xlarge" in got["gpus"] and got["gpus"]["trn2u.48xlarge"] == 0
+
+
+def test_a_new_generation_changes_the_families_at_the_next_daily_update_without_a_bootstrap(auto):
+    t, world, clock = auto
+    run()
+    before = state(t)
+    assert "g8/1" not in before["groups"]
+    world.sells["us-west-2"] = world.sells["us-west-2"] + ["g8.xlarge"]
+    world.gpus["g8.xlarge"] = 1
+    clock["now"] += 1800
+    assert run()["mode"] == "warm"
+    clock["now"] += DAY
+    counts = run()
+    assert counts["mode"] == "daily"
+    after = state(t)
+    assert "g8/1" in after["groups"] and "g6e/1" in after["groups"] and "g7/1" in after["groups"]
+    # g9 would push generation 6 out: its group leaves at the next daily update.
+    world.sells["us-west-2"] = world.sells["us-west-2"] + ["g9.xlarge"]
+    world.gpus["g9.xlarge"] = 1
+    clock["now"] += DAY
+    run()
+    final = state(t)
+    assert "g9/1" in final["groups"] and not any(k.startswith("g6e") for k in final["groups"])
+
+
+def test_a_changed_automatic_rule_bootstraps(auto, monkeypatch):
+    import families
+    t, _, clock = auto
+    run()
+    monkeypatch.setattr(su, "SCORE_SETTING", families.score_setting({"SPOT_SCORE_MODE": "auto", "SPOT_SCORE_GENERATIONS": "1"}))
+    clock["now"] += 60
+    assert run()["mode"] == "bootstrap"
+    assert state(t)["setting"][1] == "generations=1"
+
+
+def test_a_region_that_does_not_answer_keeps_the_stored_families(auto):
+    t, world, clock = auto
+    run()
+    before = state(t)["families"]
+    assert "p7-rubin.*" in before and "trn3.*" in before
+    # us-west-2 is the only seller of p7-rubin and trn3; if its lookup fails, those families stay in the list.
+    world.fail_offerings = {"us-west-2"}
+    clock["now"] += DAY
+    run()
+    after = state(t)["families"]
+    assert "p7-rubin.*" in after and "trn3.*" in after and "trn2.*" in after
+    assert after.count("p7-rubin.*") == 1
+
+
+def test_a_type_known_to_have_no_spot_does_not_take_a_generation_slot(auto):
+    t, world, clock = auto
+    run()
+    # Day one: p9 has no Spot support, but nothing says so yet, so it takes a slot. The updater now knows.
+    assert "p9.*" in state(t)["families"] and "p9.48xlarge" in state(t)["nospot"]
+    clock["now"] += DAY
+    run()
+    after = state(t)["families"]
+    assert "p9.*" not in after
+    # The slot goes to the next generation down.
+    assert "p5.*" in after

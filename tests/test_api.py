@@ -53,11 +53,11 @@ def test_probe_rejects_bad_input(body):
     assert api.handler(event("POST", "/api/probe", body=body), None)["statusCode"] == 400
 
 
-@pytest.mark.parametrize("field,itype", [("instanceType", "gr6.4xlarge"), ("instanceType", "trn2.48xlarge"),
+@pytest.mark.parametrize("field,itype", [("instanceType", "gr6.4xlarge"), ("instanceType", "trn1.32xlarge"),
                                          ("instanceType", "inf2.xlarge"), ("instanceType", "dl1.24xlarge"),
-                                         ("group", "gr6/1"), ("group", "trn2/16")])
+                                         ("group", "gr6/1"), ("group", "trn1/16")])
 def test_a_probe_for_an_untracked_family_is_refused_before_any_ec2_call(monkeypatch, field, itype):
-    """The probe IAM condition can only hold coarse wildcards (g*, p*), so the function itself is
+    """The probe IAM condition can only hold coarse wildcards (g*, p*, trn*), so the function itself is
     what keeps a launch inside the tracked-family rule. Nothing reaches EC2."""
     def never(*args, **kwargs):
         pytest.fail(f"a refused probe must not call AWS: {args} {kwargs}")
@@ -69,7 +69,7 @@ def test_a_probe_for_an_untracked_family_is_refused_before_any_ec2_call(monkeypa
     body = {"region": "us-east-1", field: itype, "mode": "spot"}
     status, error = body_of(api.handler(event("POST", "/api/probe", body=body), None))
     assert status == 400 and error["code"] == "type-not-enabled"
-    assert error["params"]["families"] == "g and p (GPU) instance families"
+    assert error["params"]["families"] == "g, p, and trn (GPU and Trainium) instance families"
 
 
 def test_instance_type_must_match_family_and_be_offered():
@@ -85,7 +85,7 @@ def test_instance_type_must_match_family_and_be_offered():
     # The rule tracks every G and P family by the naming rule (a digit after the letter).
     ("p5.48xlarge", True), ("g7e.2xlarge", True), ("g7.xlarge", True), ("g6e.xlarge", True),
     ("p4d.24xlarge", True), ("g6.xlarge", True), ("g5.xlarge", True), ("p3dn.24xlarge", True),
-    ("gr6.4xlarge", False), ("trn2.48xlarge", False),
+    ("gr6.4xlarge", False), ("trn1.32xlarge", False),
     # A name that is not one instance type is never a match, whatever the family.
     ("p5", False), ("p5.*", False), ("", False), (None, False), ("p5.48xlarge,g5.xlarge", False),
 ])

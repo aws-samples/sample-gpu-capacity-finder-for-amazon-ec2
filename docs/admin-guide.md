@@ -88,7 +88,8 @@ Pass each setting with `-c key=value`. The [Settings section of the README](../R
 |---|---|
 | `stackName` | You want a stack name other than the default. Pass the same `-c stackName=<name>` to `cdk deploy` and `cdk destroy`. Use one deployment of this sample per AWS account: see [One deployment per account](#one-deployment-per-account). |
 | `excludeRegions` | An enabled Region does not answer, or you do not want it. See [Regions](#regions). |
-| `spotScoreFamilies` | You use other GPU families than the default list. See [Choose the Spot score families](#choose-the-spot-score-families). |
+| `spotScoreGenerations`, `spotScoreMinGeneration`, `spotScoreExclude` | You want a different window of generations, other minimum generations, or other types left out of the Spot scores. See [Choose the Spot score families](#choose-the-spot-score-families). |
+| `spotScoreFamilies` | You want a fixed list of GPU families instead of the automatic choice. See [Choose the Spot score families](#choose-the-spot-score-families). |
 | `spotScoreConfigsPerDay` | You want to cap how many different Spot score requests the sample keeps in use. Lower it when your account makes other Spot score calls, because the AWS restriction is shared by the whole account. See [Spot score budget](#spot-score-budget). |
 | `spotScoreCacheMinutes` | 15 to 240. The updater repeats each accepted request every 15 minutes; a value above 15 makes it repeat less often (an answer is repeated once it is that old, less 5 minutes). |
 | `enableTestLaunch` | Set `false` for a read-only deployment. The stack then has no launch or terminate permissions, no cleanup function, no teardown custom resource, and the page has no test launch panel. Test launches are the only feature that starts instances. Turning it off on an existing stack removes the cleanup function and the teardown custom resource without removing probe resources; first run the commands in [Find leftovers](#find-leftovers) and delete the probe security groups and launch templates, or delete them after the update. |
@@ -111,28 +112,45 @@ Every feature uses one Region list: the commercial Regions your account has enab
 
 `excludeRegions` is a comma-separated list, up to 40 Regions. Use it for an enabled Region that does not answer or that you do not want to call. The sample does not call an excluded Region. The Spot score updater removes an excluded Region from its score groups at the next daily update, and the page does not show it before then.
 
+A Region that you must opt in to (for example `ap-east-1`) must be enabled in your account before it appears in the list. See [Specify which AWS Regions your account can use](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html). The sample reads only enabled Regions.
+
 `us-east-1` cannot be excluded: every Spot score request goes to the `us-east-1` endpoint, so the deploy refuses the setting. To bring an excluded Region back, remove it from `excludeRegions` and deploy again. It joins its score groups at the next daily update, and until then the page shows `Spot score after the next daily update`.
 
 ### Choose the Spot score families
 
-AWS restricts how many different Spot placement score requests an account can make in a day, and the restriction is shared by everything in the account. Each scored family costs one request per GPU count and per 10 Regions that sell it. Scoring every GPU type in every Region would exceed it, so you list only the GPU families you plan to use in `spotScoreFamilies`. The default list is `g6e`, `g7`, `g7e`, `p5`, `p5e`, `p5en`, `p6-b200`, and `p6-b300` (the patterns `g6e.*`, `g7.*`, and so on).
+AWS restricts how many different Spot placement score requests an account can make in a day, and the restriction is shared by everything in the account. Each scored family costs one request per accelerator count and per 10 Regions that sell it. Scoring every GPU type in every Region would exceed it, so the sample scores only some families.
 
-To customise the list, pass the full list with `-c`, and quote it so that the shell leaves the stars alone:
+**Automatic choice (default).** The daily update reads which `g`, `p`, and `trn` instance types EC2 offers in any enabled Region and picks, for each letter, the newest generations:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `spotScoreGenerations` | `3` | 1 to 10. How many of the newest offered generations of each letter are scored |
+| `spotScoreMinGeneration` | `g=6,p=5,trn=2` | The oldest generation of each letter that is scored, even when fewer than `spotScoreGenerations` newer ones exist. A letter that you leave out keeps its default. The values are a choice for the current generations |
+| `spotScoreExclude` | `g6.*,g6f.*,trn2.3xlarge` | Instance-type patterns that are not scored. Can be empty. A pattern that names a whole family, such as `g6.*`, removes the family; the types still count when the window is chosen, so excluding a type never moves the window |
+
+A generation counts when any enabled Region offers one of its types. When AWS launches a new generation, the window moves at the next daily update: the new generation joins and the oldest one leaves. Its group stops being repeated, and its requests count against the account's AWS restriction until 24 hours pass. A type that does not support Spot, or has no accelerator count in `DescribeInstanceTypes` (such as `trn2u`), gets no group, and from the next daily update on its generation does not take a slot of the window either. If a Region does not answer one day, the stored families stay in the list, because that Region may be the only one that sells a family. The accelerator count comes from the GPU count, or from the Neuron device count for Trainium types. With the defaults the sample keeps about 30 configurations in use (the number varies with the Regions that sell each family), below the default `spotScoreConfigsPerDay` of 40. Raise the number of generations only when the budget has room (see [Spot score budget](#spot-score-budget)).
+
+To change the rule, pass the values with `-c`, and quote them so that the shell leaves the stars alone:
 
 ```bash
-./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,p6-b200.*'
+./deploy.sh -c 'spotScoreGenerations=3' -c 'spotScoreMinGeneration=g=6,p=5,trn=2' -c 'spotScoreExclude=g6.*,g6f.*,trn2.3xlarge'
 ```
 
-Each pattern names a family and its sizes (`p5.*`) or a wildcard (`g7*`), contains a dot, a star, or a question mark, and names a `g` or `p` GPU family. The list holds up to 20 patterns. `g7.*` matches `g7.xlarge` but not `g7e.xlarge`. A pattern starts with the family letter and its generation digit, such as `g7*` or `p5.*`, so the deploy refuses a pattern such as `g*` or `g?.*`.
+**Fixed list (override).** Set `spotScoreFamilies` to list the families yourself. It cannot be combined with the three settings above; the deploy refuses the mix. Each pattern names a family and its sizes (`p5.*`) or a wildcard (`g7*`), contains a dot, a star, or a question mark, and names a `g`, `p`, or `trn` family. The list holds up to 20 patterns. `g7.*` matches `g7.xlarge` but not `g7e.xlarge`. A pattern starts with the family letter and its generation digit, such as `g7*` or `p5.*`, so the deploy refuses a pattern such as `g*` or `g?.*`.
+
+```bash
+./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,trn2.*'
+```
 
 What updates by itself, and what does not:
 
 - **A new size** of a scored family joins its group at the next daily update.
 - **A new Region**, or a Region that starts to sell a size, joins the group at the next daily update. Until then the page shows `Spot score after the next daily update` for that cell.
-- **A new family** gets no Spot score until you add it to `spotScoreFamilies` and deploy again. A deploy that changes the list builds the new groups on the first request, not the next day. Groups of a family you remove stop being repeated, and their requests still count against the account's AWS restriction until 24 hours pass.
-- **Supply, prices, quotas, test launches, and Capacity Blocks** cover every GPU family by the `g` or `p` naming rule (a family name that starts with `g` or `p` and a digit) and pick up new families on their own.
+- **A new generation** joins at the next daily update in the automatic choice. With a fixed list, a new family gets no Spot score until you add it to `spotScoreFamilies` and deploy again.
+- **A deploy that changes the settings** builds the new groups on the first request, not the next day. Groups of a family that you remove stop being repeated, and their requests still count against the account's AWS restriction until 24 hours pass.
+- **Supply, prices, quotas, test launches, and Capacity Blocks** cover every GPU and Trainium family by the naming rule (a family name that starts with `g`, `p`, or `trn` and a digit; `trn1` is left out) and pick up new families on their own.
 
-A Spot score alert needs a type of a scored family. The API refuses a Spot score alert for a type outside the scored families.
+A Spot score alert needs a type that is scored now. The API refuses a Spot score alert for any other type.
 
 ### How Spot scores stay current
 
@@ -142,9 +160,9 @@ The lists are append-only so that requests stay the same from day to day. New Re
 
 | Run | When | What it does |
 |---|---|---|
-| Daily update | The first run at or after 00:30 UTC | Reads the enabled Regions, what they sell, and the GPU count of new sizes. Adds new sizes, Regions, and groups to the stored lists, removes excluded Regions, and asks AWS for the requests that fit the budget. A request that does not fit stays planned. |
-| Bootstrap | The first request after the first deploy, or after a deploy that changes `spotScoreFamilies` | Does the same work as the daily update at once. The API starts the updater once, in the background, and the page shows a building state until the groups exist. |
-| Refresh | Every 15 minutes, at minutes 0, 15, 30, and 45 | Repeats every request AWS accepted in the last day (a repeat is free and returns a fresh score), stores the answers and one history reading per group, and grants planned requests when the budget has room. It also stores the latest Spot prices of every Region that sells a scored type. |
+| Daily update | The first run at or after 00:30 UTC | Reads the enabled Regions, what they sell, and the accelerator count of new sizes, and (automatic choice) picks the families again. Adds new sizes, Regions, and groups to the stored lists, removes excluded Regions, and asks AWS for the requests that fit the budget. A request that does not fit stays planned. |
+| Bootstrap | The first request after the first deploy, or after a deploy that changes the Spot score settings | Does the same work as the daily update at once. The API starts the updater once, in the background, and the page shows a building state until the groups exist. |
+| 15-minute run | Every 15 minutes, at minutes 0, 15, 30, and 45 | Repeats every request AWS accepted in the last day (a repeat is free and returns a fresh score), stores the answers and one history reading per group, and grants planned requests when the budget has room. It also stores the latest Spot prices of every Region that sells a scored type. |
 
 A page load, the **Refresh** button, and the email alerts only read the cache or repeat accepted requests. They do not create or change a request or a group. **Refresh** repeats a group at most once per 60 seconds for every user together.
 
@@ -154,7 +172,7 @@ A cell shows the state of its Region: scored, no score from AWS, waiting for the
 
 AWS restricts how many different Spot placement score request configurations an account can issue in 24 hours. AWS does not publish the size of the restriction, and you cannot raise it. Repeating a configuration that AWS accepted in the last 24 hours is allowed. Every request that the sample sends uses `TargetCapacity` 1, and this value is not a setting (a different value is a different configuration). A chunk's request changes when its Region list or its group's sizes change. Adding a Region to a chunk that has room creates one new configuration for that chunk. A new size changes the request of every chunk of its group, so it creates one new configuration per chunk of the group.
 
-`spotScoreConfigsPerDay` (default 40, 1 to 100) is the most different configurations the sample keeps in use in a rolling 24 hours. The daily update and the refresh grant new requests within it, and what does not fit stays planned until room opens as old requests age out. The sample counts its own configurations in the cache table:
+`spotScoreConfigsPerDay` (default 40, 1 to 100) is the most different configurations the sample keeps in use in a rolling 24 hours. The daily update and the 15-minute run grant new requests within it (the **Refresh** button never does), and what does not fit stays planned until room opens as old requests age out. The sample counts its own configurations in the cache table:
 
 - `spscfg#<fingerprint>` is one item per configuration sent: the request, when AWS first accepted it and when it was last used, the last result, and until when it is blocked after a refusal. It expires 8 days after its last write.
 - `#sps-budget` is one item for the budget: the new configurations of the last 24 hours, the pause after a refusal, and an index of the registered configurations. A new configuration takes a slot with a conditional write before the request goes out, so two copies of a function cannot take the last slot. If the item cannot be read or written, no new configuration is sent.
@@ -356,7 +374,7 @@ The resources incur charges while they run. The largest charges come from GPU in
 
 - [ ] Use `enableTestLaunch=false` for a read-only deployment.
 - [ ] Lower `maxTestLaunchesPerDay` and `maxTestLaunchesPerUserPerDay` to the daily number of test launches you accept, and raise `testLaunchCooldownMinutes` if tests run more often than users need.
-- [ ] Keep `spotScoreFamilies` to the families you use. Fewer families mean fewer Spot score requests.
+- [ ] Keep `spotScoreGenerations` low, or `spotScoreFamilies` to the families you use. Fewer families mean fewer Spot score requests.
 - [ ] Remind users that what they buy or create is billed, and the stack does not track it: a Capacity Block bought in the EC2 console is a purchase, and a Capacity Reservation (from the command that **Reserve with CLI** gives them) bills at the On-Demand rate from creation until it ends or the user cancels it.
 - [ ] Raise `notifyIntervalMinutes`, `offeringCacheHours`, and `quotaCacheMinutes` to reduce scheduled and API calls. Lower a cache time only when users need fresher data, and expect more calls.
 - [ ] Keep `apiRateLimit` no higher than your users need. The dashboard's bursts count against your account's EC2 Describe API limits.
@@ -513,7 +531,7 @@ Expired items stay until DynamoDB deletes them in the background. Each user's li
 - The app client does not enable direct password (Secure Remote Password, SRP) sign-in through the API. The page signs in through the hosted sign-in page with the authorization code flow.
 - Test launches use the default VPC with no public IP address, Instance Metadata Service Version 2 (IMDSv2) required, and a dedicated security group with no inbound rules. An On-Demand test launch sets its Capacity Reservation preference to `none`. Every test passes a static user data script (`shutdown -h +5`, no secrets, no account data, no network calls) so that the instance powers off, and with the shutdown behaviour `terminate` ends itself, after 5 minutes counted from the moment the operating system boots.
 - The API role has no permission to create, modify, or cancel Capacity Reservations or to buy Capacity Blocks. The page only links to the EC2 console and shows a Capacity Reservation command; users act with their own credentials.
-- **Test launch permissions cover every Region.** Because test launches run in every enabled Region minus `excludeRegions`, the EC2 resource ARNs of the launch statements name every Region, and the function refuses an excluded or not enabled Region before it calls EC2. The conditions stay: `RunInstances` only for instance types that match `g*` or `p*` and only with the probe tag (the function narrows that to the naming rule), `CreateFleet` and `CreateLaunchTemplate` only with the probe tag, `RunInstances`, `CreateFleet`, and `DeleteLaunchTemplate` on launch templates only when the template carries the tag, `CreateTags` only at creation, `TerminateInstances` only on instances that carry the tag, the probe security group only with its own tag, and `RunInstances` and `CreateFleet` only with images owned by Amazon and only into the tagged probe security group. `DescribeInstances` lets the function find the instance of a launch call with an unclear result, so it can terminate it. The statements are `LaunchTaggedProbeInstance`, `CreateTaggedProbeFleet`, `LaunchSupportingResources`, `LaunchAmazonImageOnly`, `LaunchInProbeSecurityGroupOnly`, `FindUnknownOutcomeProbe`, `UseProbeLaunchTemplate`, `CreateProbeLaunchTemplate`, `CreateProbeSecurityGroup`, `CreateProbeSecurityGroupInVpc`, `TagProbeSecurityGroupOnCreate`, `TagOnLaunchOnly`, and `TerminateProbeInstancesOnly`. `CountDailyProbes` allows DynamoDB `UpdateItem` only on the counter partitions. The role can read the two Amazon Linux 2023 image parameters (x86_64 and arm64) in AWS Systems Manager Parameter Store.
+- **Test launch permissions cover every Region.** Because test launches run in every enabled Region minus `excludeRegions`, the EC2 resource ARNs of the launch statements name every Region, and the function refuses an excluded or not enabled Region before it calls EC2. The conditions stay: `RunInstances` only for instance types that match `g*`, `p*`, or `trn*` and only with the probe tag (the function narrows that to the naming rule), `CreateFleet` and `CreateLaunchTemplate` only with the probe tag, `RunInstances`, `CreateFleet`, and `DeleteLaunchTemplate` on launch templates only when the template carries the tag, `CreateTags` only at creation, `TerminateInstances` only on instances that carry the tag, the probe security group only with its own tag, and `RunInstances` and `CreateFleet` only with images owned by Amazon and only into the tagged probe security group. `DescribeInstances` lets the function find the instance of a launch call with an unclear result, so it can terminate it. The statements are `LaunchTaggedProbeInstance`, `CreateTaggedProbeFleet`, `LaunchSupportingResources`, `LaunchAmazonImageOnly`, `LaunchInProbeSecurityGroupOnly`, `FindUnknownOutcomeProbe`, `UseProbeLaunchTemplate`, `CreateProbeLaunchTemplate`, `CreateProbeSecurityGroup`, `CreateProbeSecurityGroupInVpc`, `TagProbeSecurityGroupOnCreate`, `TagOnLaunchOnly`, and `TerminateProbeInstancesOnly`. `CountDailyProbes` allows DynamoDB `UpdateItem` only on the counter partitions. The role can read the two Amazon Linux 2023 image parameters (x86_64 and arm64) in AWS Systems Manager Parameter Store.
 - On the tables, the API role can `Query` the probe history table and write probe records and cooldown locks with `PutItem` (`StoreProbeRecords`, with a `dynamodb:LeadingKeys` condition that keeps it off the counter partitions). It can read and write cache table items (`GetItem`, `BatchGetItem`, and `PutItem`). In every deployment, it can also start only the score updater function (`lambda:InvokeFunction`) and read the AWS public Region long-name parameters in the stack Region (`ssm:GetParameter` and `ssm:GetParameters`).
 - With email alerts on, the API role can also read and write the alert table (`Query`, `PutItem`, `DeleteItem`, and `UpdateItem`), subscribe only email endpoints to the alert topic (`sns:Subscribe` with the condition `sns:Protocol=email`), and unsubscribe only that topic's subscriptions.
 - The notifier role exists only with `enableNotifications` set to `true`. It can `Scan` and `UpdateItem` the alert table, read and `PutItem` cache table items (for the shared enabled-Region list and its lock), call `ec2:DescribeCapacityBlockOfferings` and `ec2:DescribeRegions` on resource `*` (`ReadAlertSignals`), publish only to the alert topic (`sns:Publish`), and read the attributes of that topic's subscriptions (`sns:GetSubscriptionAttributes`).

@@ -31,9 +31,10 @@ logger.setLevel(logging.INFO)
 # shared enabled-Region list has no answer. Alerts may target any enabled Region (enabled_regions).
 HOME_REGION = os.environ.get("AWS_REGION") or score_groups.ENDPOINT
 REGIONS = [HOME_REGION]
-# The families that get Spot placement scores (spotScoreFamilies, lambda/families.py); the default
-# list when the setting is missing.
-SPOT_SCORE_FAMILIES = families.score_patterns_or_default(os.environ.get("SPOT_SCORE_FAMILIES", "").split(","))
+# The families that get Spot placement scores (lambda/families.py): the automatic rule (read from
+# the stored score groups, see score_patterns) or, in manual mode, the spotScoreFamilies list.
+SCORE_SETTING = families.score_setting(os.environ)
+SPOT_SCORE_FAMILIES = SCORE_SETTING["patterns"] if SCORE_SETTING["mode"] == "manual" else []
 TABLE_NAME = os.environ.get("SUBSCRIPTIONS_TABLE_NAME", "")
 TOPIC_ARN = os.environ.get("TOPIC_ARN", "")
 SITE_URL = os.environ.get("SITE_URL", "")
@@ -223,6 +224,18 @@ def mark_checked(item, now):
     _update_alert(item, "SET lastCheckedAt = :t", {":t": now})
 
 
+def score_patterns():
+    """The Spot score patterns now: the list (manual) or what the last daily update stored for the
+    automatic rule (none while the groups are unreadable or not built)."""
+    if SCORE_SETTING["mode"] != "auto":
+        return SPOT_SCORE_FAMILIES
+    try:
+        return families.current_patterns(SCORE_SETTING, score_groups.read_state(cache_table()))
+    except Exception:  # noqa: BLE001 - Spot alerts wait a run; the other alerts go on
+        logger.warning("Spot score groups unavailable", exc_info=True)
+        return []
+
+
 def handler(_event, _context):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     items = scan_items()
@@ -230,7 +243,8 @@ def handler(_event, _context):
     subs = [i for i in items if alerts.is_subscription(i)]
     status = {}  # confirmation state per user, read once per run
     regions = enabled_regions()
-    valid = [i for i in subs if alerts.is_valid(i, regions, SPOT_SCORE_FAMILIES)]
+    patterns = score_patterns()
+    valid = [i for i in subs if alerts.is_valid(i, regions, patterns)]
     groups = alerts.group(valid)
     counts = {"subscriptions": len(subs), "skipped": len(subs) - len(valid), "groups": len(groups),
               "failedGroups": 0, "notified": 0, "unconfirmed": 0, "rejected": 0, "failedItems": 0, "spotUnknown": 0}

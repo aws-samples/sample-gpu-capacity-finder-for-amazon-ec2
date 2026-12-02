@@ -90,7 +90,8 @@ aws cloudformation describe-stacks --region <StackRegion> --stack-name gpu-capac
 |---|---|
 | `stackName` | 您想使用默认值以外的堆栈名称。向 `cdk deploy` 和 `cdk destroy` 传入相同的 `-c stackName=<name>`。每个 AWS 账户只部署一份本示例：请参阅[每个账户一个部署](#每个账户一个部署)。 |
 | `excludeRegions` | 某个已启用的区域没有响应，或者您不需要它。请参阅[区域](#区域)。 |
-| `spotScoreFamilies` | 您使用默认列表以外的 GPU 系列。请参阅[选择 Spot 分数系列](#选择-spot-分数系列)。 |
+| `spotScoreGenerations`、`spotScoreMinGeneration`、`spotScoreExclude` | 您想使用不同的代窗口、其他最低代，或不为其他类型获取 Spot 分数。请参阅[选择 Spot 分数系列](#选择-spot-分数系列)。 |
+| `spotScoreFamilies` | 您想用固定的 GPU 系列列表取代自动选择。请参阅[选择 Spot 分数系列](#选择-spot-分数系列)。 |
 | `spotScoreConfigsPerDay` | 您想限制本示例保持使用中的不同 Spot 分数请求数量。当您的账户还会发出其他 Spot 分数调用时，请调低它，因为 AWS 的限制由整个账户共用。请参阅 [Spot 分数预算](#spot-分数预算)。 |
 | `spotScoreCacheMinutes` | 15 到 240。更新器每 15 分钟重复一次每个已被接受的请求；大于 15 的值会使重复的频率降低（答案的时间达到该值减 5 分钟时会被重复）。 |
 | `enableTestLaunch` | 设为 `false` 可得到只读部署。此时堆栈没有启动或终止权限，没有清理函数，没有拆除自定义资源，页面也没有测试启动面板。测试启动是唯一会启动实例的功能。在现有堆栈上关闭它会移除清理函数和拆除自定义资源，但不会移除探测资源；请先运行[查找残留资源](#查找残留资源)中的命令，删除探测安全组和启动模板，或在更新之后删除它们。 |
@@ -113,28 +114,45 @@ aws cloudformation describe-stacks --region <StackRegion> --stack-name gpu-capac
 
 `excludeRegions` 是以逗号分隔的列表，最多 40 个区域。请将它用于没有响应或您不想调用的已启用区域。本示例不会调用被排除的区域。Spot 分数更新器会在下一次每日更新时从其分数组中移除被排除的区域，在此之前页面不会显示它。
 
+需要选择加入的区域（例如 `ap-east-1`）必须先在您的账户中启用，才会出现在列表中。请参阅[指定您的账户可使用哪些 AWS 区域](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html)。示例只读取已启用的区域。
+
 `us-east-1` 不能被排除：每个 Spot 分数请求都发送到 `us-east-1` 端点，因此部署会拒绝该设置。要恢复一个被排除的区域，请将它从 `excludeRegions` 中移除并再次部署。它会在下一次每日更新时加入其分数组，在此之前页面会显示 `下次每日更新后获得 Spot 分数`。
 
 ### 选择 Spot 分数系列
 
-AWS 会限制一个账户每天可发出的不同 Spot 放置分数请求数量，账户中的各项内容共用这一限制。每个获取分数的系列，按每个 GPU 数量以及销售它的每 10 个区域，各占用一个请求。为每个区域中的每种 GPU 类型获取分数会超出该限制，因此您只需在 `spotScoreFamilies` 中列出计划使用的 GPU 系列。默认列表是 `g6e`、`g7`、`g7e`、`p5`、`p5e`、`p5en`、`p6-b200` 和 `p6-b300`（即模式 `g6e.*`、`g7.*` 等）。
+AWS 会限制一个账户每天可发出的不同 Spot 放置分数请求数量，账户中的各项内容共用这一限制。每个获取分数的系列，按每个加速器数量以及销售它的每 10 个区域，各占用一个请求。为每个区域中的每种 GPU 类型获取分数会超出该限制，因此示例只为部分系列获取分数。
 
-要自定义该列表，请使用 `-c` 传入完整列表，并加上引号，以免 shell 处理星号：
+**自动选择（默认）。** 每日更新会读取 EC2 在任何已启用区域提供哪些 `g`、`p` 和 `trn` 实例类型，并为每个字母挑选最新的代：
+
+| 设置 | 默认值 | 含义 |
+|---|---|---|
+| `spotScoreGenerations` | `3` | 1 到 10。每个字母要获取分数的最新已提供代数 |
+| `spotScoreMinGeneration` | `g=6,p=5,trn=2` | 每个字母要获取分数的最旧代，即使较新的代少于 `spotScoreGenerations` 也一样。未列出的字母沿用默认值。这些值是针对当前各代所做的选择 |
+| `spotScoreExclude` | `g6.*,g6f.*,trn2.3xlarge` | 不获取分数的实例类型模式。可以留空。指定整个系列的模式（例如 `g6.*`）会移除该系列；这些类型在选择窗口时仍会计入，因此排除某个类型不会移动窗口 |
+
+只要任何已启用的区域提供某一代的类型，该代就会计入。AWS 推出新一代时，窗口会在下一次每日更新时移动：新一代加入，最旧的一代离开。它的分数组会停止重复，其请求在 24 小时过去之前仍会计入账户的 AWS 限制。不支持 Spot，或在 `DescribeInstanceTypes` 中没有加速器数量的类型（例如 `trn2u`）不会有分数组，从下一次每日更新起，它的代也不再占用窗口的名额。如果某天有区域没有响应，已保存的系列会留在列表中，因为该区域可能是某个系列唯一的销售区域。加速器数量来自 GPU 数量，Trainium 类型则来自 Neuron 设备数量。使用默认值时，示例同时使用约 30 个配置（数量取决于销售各系列的区域），低于 `spotScoreConfigsPerDay` 的默认值 40。只有在预算有余量时才增加代数（请参阅 [Spot 分数预算](#spot-分数预算)）。
+
+要更改规则，请用 `-c` 传入这些值，并加引号，让 shell 不处理星号：
 
 ```bash
-./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,p6-b200.*'
+./deploy.sh -c 'spotScoreGenerations=3' -c 'spotScoreMinGeneration=g=6,p=5,trn=2' -c 'spotScoreExclude=g6.*,g6f.*,trn2.3xlarge'
 ```
 
-每个模式指定一个系列及其规格（`p5.*`）或一个通配符（`g7*`），包含点、星号或问号，并指定一个 `g` 或 `p` GPU 系列。列表最多包含 20 个模式。`g7.*` 匹配 `g7.xlarge`，但不匹配 `g7e.xlarge`。模式以系列字母及其代数字开头，例如 `g7*` 或 `p5.*`，因此部署会拒绝 `g*` 或 `g?.*` 这样的模式。
+**固定列表（覆盖）。** 设置 `spotScoreFamilies` 即可自行列出系列。它不能与上面三项设置同时使用；部署会拒绝混用。每个模式指定一个系列及其规格（`p5.*`）或通配符（`g7*`），包含点、星号或问号，并指向 `g`、`p` 或 `trn` 系列。列表最多包含 20 个模式。`g7.*` 匹配 `g7.xlarge`，但不匹配 `g7e.xlarge`。模式以系列字母及其代数字开头，例如 `g7*` 或 `p5.*`，因此部署会拒绝 `g*` 或 `g?.*` 这类模式。
 
-哪些会自动更新，哪些不会：
+```bash
+./deploy.sh -c 'spotScoreFamilies=g6e.*,p5en.*,trn2.*'
+```
 
-- 已获取分数的系列的**新规格**会在下一次每日更新时加入其分数组。
-- **新区域**，或开始销售某个规格的区域，会在下一次每日更新时加入分数组。在此之前，页面会为该单元格显示 `下次每日更新后获得 Spot 分数`。
-- **新系列**在您将其添加到 `spotScoreFamilies` 并再次部署之前，不会获得 Spot 分数。更改该列表的部署会在第一个请求时建立新的分数组，而不是在第二天。您移除的系列的分数组不再被重复，其请求在 24 小时过去之前仍会计入账户的 AWS 限制。
-- **供应、价格、配额、测试启动和 Capacity Block** 按 `g` 或 `p` 命名规则（以 `g` 或 `p` 加一个数字开头的系列名称）涵盖每个 GPU 系列，并会自行纳入新系列。
+哪些会自行更新，哪些不会：
 
-Spot 分数提醒需要已获取分数的系列中的类型。对于已获取分数的系列以外的类型，API 会拒绝 Spot 分数提醒。
+- **已获取分数的系列的新规格**会在下一次每日更新时加入其分数组。
+- **新区域**，或开始销售某个规格的区域，会在下一次每日更新时加入分数组。在那之前，该单元格会显示 `Spot score after the next daily update` 的对应文字。
+- **新一代**在自动选择下会于下一次每日更新时加入。使用固定列表时，新系列在您将其添加到 `spotScoreFamilies` 并再次部署之前，不会获得 Spot 分数。
+- **更改设置的部署**会在第一个请求时建立新的分数组，而不是在第二天。您移除的系列的分数组不再被重复，其请求在 24 小时过去之前仍会计入账户的 AWS 限制。
+- **供应、价格、配额、测试启动和 Capacity Block** 按命名规则涵盖每个 GPU 和 Trainium 系列（名称以 `g`、`p` 或 `trn` 加数字开头的系列；`trn1` 除外），并会自行纳入新系列。
+
+Spot 分数提醒需要当前获取分数的类型。API 会拒绝其他类型的 Spot 分数提醒。
 
 ### Spot 分数如何保持最新
 
@@ -144,9 +162,9 @@ Spot 分数提醒需要已获取分数的系列中的类型。对于已获取分
 
 | 运行 | 时间 | 作用 |
 |---|---|---|
-| 每日更新 | 00:30 UTC 当时或之后的第一次运行 | 读取已启用的区域、它们销售的内容以及新规格的 GPU 数量。向已保存的列表中加入新规格、区域和组，移除被排除的区域，并向 AWS 发出符合预算的请求。不符合预算的请求保持计划状态。 |
-| 引导 | 首次部署之后，或更改 `spotScoreFamilies` 的部署之后的第一个请求 | 立即执行与每日更新相同的工作。API 在后台启动一次更新器，在分数组建立之前，页面会显示正在建立的状态。 |
-| 刷新 | 每 15 分钟，在第 0、15、30 和 45 分钟 | 重复 AWS 在过去一天内接受的每个请求（重复是免费的，并会返回新的分数），保存答案以及每个组的一条历史读数，并在预算有空间时批准计划中的请求。它还会保存销售某个已获取分数类型的每个区域的最新 Spot 价格。 |
+| 每日更新 | 00:30 UTC 当时或之后的第一次运行 | 读取已启用的区域、它们销售的内容以及新规格的加速器数量，并（自动选择时）重新挑选系列。向已保存的列表中加入新规格、区域和组，移除被排除的区域，并向 AWS 发出符合预算的请求。不符合预算的请求保持计划状态。 |
+| 引导 | 首次部署之后，或更改 Spot 分数设置的部署之后的第一个请求 | 立即执行与每日更新相同的工作。API 在后台启动一次更新器，在分数组建立之前，页面会显示正在建立的状态。 |
+| 15 分钟运行 | 每 15 分钟，在第 0、15、30 和 45 分钟 | 重复 AWS 在过去一天内接受的每个请求（重复是免费的，并会返回新的分数），保存答案以及每个组的一条历史读数，并在预算有空间时批准计划中的请求。它还会保存销售某个已获取分数类型的每个区域的最新 Spot 价格。 |
 
 页面加载、**刷新** 按钮和电子邮件提醒只读取缓存或重复已被接受的请求。它们不会创建或更改请求或组。**刷新** 对一个组的重复，就全体用户而言最多每 60 秒一次。
 
@@ -156,7 +174,7 @@ Spot 分数提醒需要已获取分数的系列中的类型。对于已获取分
 
 AWS 会限制一个账户在 24 小时内可发出的不同 Spot 放置分数请求配置数量。AWS 不公布该限制的大小，您也无法提高它。允许重复 AWS 在过去 24 小时内接受过的配置。本示例发送的每个请求都使用 `TargetCapacity` 1，该值不是一项设置（不同的值就是不同的配置）。当某块的区域列表或其所属组的规格发生变化时，该块的请求就会改变。向还有空间的块中加入一个区域，会为该块创建一个新配置。新规格会改变其所属组每一块的请求，因此会为该组的每一块各创建一个新配置。
 
-`spotScoreConfigsPerDay`（默认 40，1 到 100）是本示例在滚动 24 小时内保持使用中的不同配置的最大数量。每日更新和刷新会在该范围内批准新请求，放不下的请求保持计划状态，直到旧请求过期腾出空间。本示例在缓存表中统计自己的配置：
+`spotScoreConfigsPerDay`（默认 40，1 到 100）是本示例在滚动 24 小时内保持使用中的不同配置的最大数量。每日更新和 15 分钟运行会在该范围内批准新请求（**刷新**按钮不会），放不下的请求保持计划状态，直到旧请求过期腾出空间。本示例在缓存表中统计自己的配置：
 
 - `spscfg#<fingerprint>`：每个已发送的配置一个条目，包括请求、AWS 首次接受它的时间和最后使用的时间、最后的结果，以及被拒绝后的封锁截止时间。它在最后一次写入的 8 天后过期。
 - `#sps-budget`：预算的一个条目，包括过去 24 小时内的新配置、被拒绝后的暂停，以及已登记配置的索引。新配置会在请求发出之前通过条件写入占用一个名额，因此函数的两个副本无法同时占用最后一个名额。如果无法读取或写入该条目，就不会发送新配置。
@@ -358,7 +376,7 @@ cdk diff -c <same options>     # optional: preview the change
 
 - [ ] 使用 `enableTestLaunch=false` 获得只读部署。
 - [ ] 将 `maxTestLaunchesPerDay` 和 `maxTestLaunchesPerUserPerDay` 调低到您可接受的每日测试启动次数；如果测试运行的频率高于用户的需要，请调高 `testLaunchCooldownMinutes`。
-- [ ] 让 `spotScoreFamilies` 只包含您使用的系列。系列越少，Spot 分数请求就越少。
+- [ ] 让 `spotScoreGenerations` 保持较低，或让 `spotScoreFamilies` 只包含您使用的系列。系列越少，Spot 分数请求就越少。
 - [ ] 提醒用户，他们购买或创建的内容是堆栈不跟踪的计费资源：在 EC2 控制台中购买的 Capacity Block 是一次购买，而（使用 **使用 CLI 预留** 给出的命令创建的）Capacity Reservation 从创建起以按需费率计费，直到它结束或用户取消为止。
 - [ ] 调高 `notifyIntervalMinutes`、`offeringCacheHours` 和 `quotaCacheMinutes`，以减少计划调用和 API 调用。只有在用户需要更新鲜的数据时才调低缓存时间，并预期调用会增加。
 - [ ] 让 `apiRateLimit` 不高于用户的需要。仪表板的突发调用会计入您账户的 EC2 Describe API 限制。
@@ -515,7 +533,7 @@ aws ec2 describe-security-groups --region <Region> \
 - 应用客户端不启用通过 API 进行的直接密码（安全远程密码，SRP）登录。页面通过托管登录页面，使用授权码流程登录。
 - 测试启动使用默认 VPC，不分配公有 IP 地址，要求使用实例元数据服务版本 2（IMDSv2），并使用一个没有入站规则的专用安全组。按需测试启动将其 Capacity Reservation 首选项设为 `none`。每次测试都会传入一个静态用户数据脚本（`shutdown -h +5`，不含机密、不含账户数据、不发起网络调用），使实例在操作系统启动 5 分钟后关机，并在关机行为为 `terminate` 的情况下自行终止。
 - API 角色没有创建、修改或取消 Capacity Reservation 的权限，也没有购买 Capacity Block 的权限。页面只链接到 EC2 控制台并显示 Capacity Reservation 命令；用户使用自己的凭证操作。
-- **测试启动权限涵盖每个区域。** 由于测试启动在每个已启用的区域（减去 `excludeRegions`）中运行，启动语句的 EC2 资源 ARN 会指定每个区域，而函数会在调用 EC2 之前拒绝被排除或未启用的区域。各项条件仍然保留：`RunInstances` 只适用于匹配 `g*` 或 `p*` 的实例类型，并且必须带有探测标签（函数会将其进一步缩小到命名规则）；`CreateFleet` 和 `CreateLaunchTemplate` 必须带有探测标签；`RunInstances`、`CreateFleet` 和 `DeleteLaunchTemplate` 对启动模板的使用，仅限该模板带有标签时；`CreateTags` 仅限创建时；`TerminateInstances` 仅限带有标签的实例；探测安全组仅限带有其自身标签；`RunInstances` 和 `CreateFleet` 仅限 Amazon 拥有的映像，并且只能进入带标签的探测安全组。`DescribeInstances` 让函数能够找到启动调用结果不明确的实例，以便终止它。这些语句是 `LaunchTaggedProbeInstance`、`CreateTaggedProbeFleet`、`LaunchSupportingResources`、`LaunchAmazonImageOnly`、`LaunchInProbeSecurityGroupOnly`、`FindUnknownOutcomeProbe`、`UseProbeLaunchTemplate`、`CreateProbeLaunchTemplate`、`CreateProbeSecurityGroup`、`CreateProbeSecurityGroupInVpc`、`TagProbeSecurityGroupOnCreate`、`TagOnLaunchOnly` 和 `TerminateProbeInstancesOnly`。`CountDailyProbes` 只允许对计数器分区执行 DynamoDB `UpdateItem`。该角色可以读取 AWS Systems Manager Parameter Store 中的两个 Amazon Linux 2023 映像参数（x86_64 和 arm64）。
+- **测试启动权限涵盖每个区域。** 由于测试启动在每个已启用的区域（减去 `excludeRegions`）中运行，启动语句的 EC2 资源 ARN 会指定每个区域，而函数会在调用 EC2 之前拒绝被排除或未启用的区域。各项条件仍然保留：`RunInstances` 只适用于匹配 `g*`、`p*` 或 `trn*` 的实例类型，并且必须带有探测标签（函数会将其进一步缩小到命名规则）；`CreateFleet` 和 `CreateLaunchTemplate` 必须带有探测标签；`RunInstances`、`CreateFleet` 和 `DeleteLaunchTemplate` 对启动模板的使用，仅限该模板带有标签时；`CreateTags` 仅限创建时；`TerminateInstances` 仅限带有标签的实例；探测安全组仅限带有其自身标签；`RunInstances` 和 `CreateFleet` 仅限 Amazon 拥有的映像，并且只能进入带标签的探测安全组。`DescribeInstances` 让函数能够找到启动调用结果不明确的实例，以便终止它。这些语句是 `LaunchTaggedProbeInstance`、`CreateTaggedProbeFleet`、`LaunchSupportingResources`、`LaunchAmazonImageOnly`、`LaunchInProbeSecurityGroupOnly`、`FindUnknownOutcomeProbe`、`UseProbeLaunchTemplate`、`CreateProbeLaunchTemplate`、`CreateProbeSecurityGroup`、`CreateProbeSecurityGroupInVpc`、`TagProbeSecurityGroupOnCreate`、`TagOnLaunchOnly` 和 `TerminateProbeInstancesOnly`。`CountDailyProbes` 只允许对计数器分区执行 DynamoDB `UpdateItem`。该角色可以读取 AWS Systems Manager Parameter Store 中的两个 Amazon Linux 2023 映像参数（x86_64 和 arm64）。
 - 在这些表上，API 角色可以对探测历史表执行 `Query`，并使用 `PutItem` 写入探测记录和冷却锁（`StoreProbeRecords`，带有 `dynamodb:LeadingKeys` 条件，使其无法访问计数器分区）。它可以读取和写入缓存表条目（`GetItem`、`BatchGetItem` 和 `PutItem`）。在每个部署中，它还只能启动分数更新器函数（`lambda:InvokeFunction`），并读取堆栈区域中 AWS 公开的区域长名称参数（`ssm:GetParameter` 和 `ssm:GetParameters`）。
 - 当电子邮件提醒开启时，API 角色还可以读取和写入提醒表（`Query`、`PutItem`、`DeleteItem` 和 `UpdateItem`），只能将电子邮件端点订阅到提醒主题（`sns:Subscribe`，条件为 `sns:Protocol=email`），并且只能取消该主题的订阅。
 - 通知器角色只在 `enableNotifications` 设为 `true` 时存在。它可以对提醒表执行 `Scan` 和 `UpdateItem`，读取缓存表条目并对其执行 `PutItem`（用于共享的已启用区域列表及其锁），在资源 `*` 上调用 `ec2:DescribeCapacityBlockOfferings` 和 `ec2:DescribeRegions`（`ReadAlertSignals`），只能向提醒主题发布（`sns:Publish`），并读取该主题订阅的属性（`sns:GetSubscriptionAttributes`）。
