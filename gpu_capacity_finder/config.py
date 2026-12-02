@@ -11,12 +11,12 @@ _RULE_SPEC = importlib.util.spec_from_file_location("gcf_families", _RULE_PATH)
 families = importlib.util.module_from_spec(_RULE_SPEC)
 _RULE_SPEC.loader.exec_module(families)
 
-# `spotScoreFamilies`: the instance-type patterns whose families get Spot placement scores
-# (lambda/families.py). AWS restricts how many different Spot placement score requests an account
-# can make, and every family costs one request per GPU count and per 10 Regions that sell it, so
-# the list is short and set by an administrator. Every other part of the page covers every GPU
-# family by the naming rule, whatever this list says.
-DEFAULT_SPOT_SCORE_FAMILIES = list(families.DEFAULT_SPOT_SCORE_PATTERNS)
+# Spot placement scores (lambda/families.py). AWS restricts how many different requests an account
+# can make, and every family costs one request per accelerator count and per 10 Regions that sell
+# it, so only some families are scored. By default the families follow the newest generations that
+# EC2 offers (spotScoreGenerations, spotScoreMinGeneration, spotScoreExclude). `spotScoreFamilies`
+# replaces that with a list of instance-type patterns set by an administrator. Every other part of
+# the page covers every accelerator family by the naming rule, whatever this setting says.
 MAX_FAMILIES = 20
 # Every feature uses one Region list: the Regions the account has enabled, minus `excludeRegions`.
 MAX_EXCLUDED_REGIONS = 40
@@ -78,16 +78,46 @@ def _csv(key, raw, pattern, default):
     return items
 
 
+def _score_auto(get):
+    """The settings of the automatic Spot score families: generations (the newest N of each letter),
+    spotScoreMinGeneration ("g=6,p=5,trn=2") and spotScoreExclude (instance-type patterns that are
+    left out). They apply only while spotScoreFamilies is not set."""
+    generations = _int("spotScoreGenerations", get("spotScoreGenerations"), families.DEFAULT_GENERATIONS, 1, 10)
+    raw_min = get("spotScoreMinGeneration")
+    # A letter that is left out keeps its default minimum.
+    min_generation = dict(families.DEFAULT_MIN_GENERATION)
+    if raw_min is not None:
+        for part in str(raw_min).split(","):
+            letter, _, number = part.strip().partition("=")
+            if letter not in ("g", "p", "trn") or not (number.isascii() and number.isdigit()) or not 1 <= int(number) <= 99:
+                raise ConfigError(f"spotScoreMinGeneration has an invalid value: {part.strip()!r} "
+                                  "(use letter=number pairs such as 'g=6,p=5,trn=2')")
+            min_generation[letter] = int(number)
+    raw_exclude = get("spotScoreExclude")
+    if raw_exclude is None:
+        exclude = list(families.DEFAULT_EXCLUDE)
+    else:
+        exclude = [i.strip() for i in str(raw_exclude).split(",") if i.strip()]
+        for item in exclude:
+            if not FAMILY_RE.match(item) or not families.generation(item):
+                raise ConfigError(f"spotScoreExclude has an invalid value: {item!r} "
+                                  "(an instance-type pattern such as 'g6.*' or 'trn2.3xlarge')")
+        exclude = list(dict.fromkeys(exclude))
+    if len(exclude) > MAX_FAMILIES:
+        raise ConfigError(f"spotScoreExclude accepts at most {MAX_FAMILIES} patterns")
+    return {"generations": generations, "min_generation": min_generation, "exclude": exclude}
+
+
 def _families(raw):
     if raw is None:
-        return list(DEFAULT_SPOT_SCORE_FAMILIES)
+        return []
     items = _csv("spotScoreFamilies", raw, FAMILY_RE, [])
     for item in items:
         if not any(c in item for c in ".*?"):
             raise ConfigError(f"spotScoreFamilies has an invalid value: {item!r} (add a size or a wildcard, such as 'p5.*')")
         if not families.tracked(item):
             raise ConfigError(f"spotScoreFamilies has an invalid value: {item!r} "
-                              f"(name a g or p family with its generation digit, such as 'g6e.*' or 'p6e-gb200.*'; "
+                              f"(name a g, p, or trn family with its generation digit, such as 'g6e.*' or 'p6e-gb200.*'; "
                               f"letter-only patterns such as 'g*' are not accepted)")
     if len(items) > MAX_FAMILIES:
         raise ConfigError(f"spotScoreFamilies accepts at most {MAX_FAMILIES} patterns")
@@ -168,17 +198,30 @@ def parse_context(get):
     # Default-route throttling of the HTTP API, shared by every signed-in user of the deployment.
     api_rate_limit = _int("apiRateLimit", get("apiRateLimit"), 10, 1, 100)
     score_families = _families(get("spotScoreFamilies"))
+    # spotScoreFamilies set: that list and nothing else (manual). Not set: the families follow the
+    # newest generations that EC2 offers (auto), by the three settings of _score_auto.
+    score_mode = "manual" if get("spotScoreFamilies") is not None else "auto"
+    auto = _score_auto(get)
+    if score_mode == "manual":
+        for key in ("spotScoreGenerations", "spotScoreMinGeneration", "spotScoreExclude"):
+            if get(key) is not None:
+                raise ConfigError(f"{key} has no effect while spotScoreFamilies is set; remove one of them")
     return {
         "stack_name": str(stack_name),
         # Regions to leave out everywhere (for example a Region that does not answer): never listed,
         # never called by any feature, and removed from the Spot score groups at the next daily
         # update. Remove one to bring it back.
         "exclude_regions": _excluded(get("excludeRegions")),
-        # The instance-type patterns whose families get Spot placement scores.
+        # How the Spot score families are chosen: "auto" (the newest generations that EC2 offers,
+        # picked once a day) or "manual" (spot_score_families, the list of spotScoreFamilies).
+        "spot_score_mode": score_mode,
         "spot_score_families": score_families,
+        "spot_score_generations": auto["generations"],
+        "spot_score_min_generation": families.format_min_generation(auto["min_generation"]),
+        "spot_score_exclude": ",".join(auto["exclude"]),
         # The probe role's ec2:InstanceType condition. StringLike cannot express "a digit follows",
-        # so it holds the naming rule's wildcards ("g*", "p*"), and the API's check_family refuses a
-        # type outside the rule (gr6, for example) before any launch request.
+        # so it holds the naming rule's wildcards ("g*", "p*", "trn*"), and the API's check_family
+        # refuses a type outside the rule (gr6 and trn1, for example) before any launch request.
         "probe_type_patterns": families.filter_values(),
         "enable_probe": _bool("enableTestLaunch", get("enableTestLaunch"), True),
         # Set false when the account cannot use Spot: the Spot test launch is then hidden and refused.

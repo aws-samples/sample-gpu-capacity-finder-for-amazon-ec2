@@ -79,11 +79,12 @@ def parse_key(key):
 
 
 def label(key):
-    """The group for people: "g6e · 4 GPUs", "p5 · 8 GPUs", "g6 · 1 GPU"."""
+    """The group for people: "g6e · 4 GPUs", "p5 · 8 GPUs", "trn2 · 16 Trainium chips"."""
     family, count = parse_key(key)
     if count is None:
         return family
-    return f"{family} · {count} GPU{'' if count == 1 else 's'}"
+    unit = "Trainium chip" if family.startswith("trn") else "GPU"
+    return f"{family} · {count} {unit}{'' if count == 1 else 's'}"
 
 
 def sort_keys(keys):
@@ -122,15 +123,23 @@ def signature(patterns):
     return sorted(dict.fromkeys(p for p in patterns if p))
 
 
-def needs_bootstrap(state, patterns):
+def needs_bootstrap(state, patterns, setting=None):
     """True when the groups must be built now instead of at the next daily update: no build stored
-    yet (first deploy: no item, version 0), or a deploy that changed spotScoreFamilies. A stored
+    yet (first deploy: no item, version 0), or a deploy that changed the Spot score setting. A stored
     build with zero groups (no scored family sold in an enabled Region) is a build: it is not
     repeated before the next daily update. False for an unreadable state (None): nothing is built
-    from a failed read."""
+    from a failed read.
+
+    `setting` is families.setting_signature of the automatic mode: it is compared with the stored
+    one, and the families the rule picked (state["families"]) may differ from day to day without a
+    bootstrap. Without it (the manual mode) the stored families are compared with `patterns`."""
     if state is None:
         return False
-    return not state.get("version") or state.get("families") != signature(patterns)
+    if not state.get("version"):
+        return True
+    if setting is not None:
+        return state.get("setting") != setting
+    return state.get("setting") is not None or state.get("families") != signature(patterns)
 
 
 # --------------------------------------------------------------- state
@@ -157,8 +166,11 @@ def _clean_groups(raw):
 
 
 def parse_state(item):
-    """The stored state as plain values: {version, families, groups, gpus, offered, dailyAt,
-    updatedAt}; an empty state (version 0) for a missing item."""
+    """The stored state as plain values: {version, families, setting, nospot, groups, gpus, offered,
+    dailyAt, updatedAt}; an empty state (version 0) for a missing item. `families` is the patterns
+    the groups were built with (the automatic mode stores what its rule picked), `setting` the
+    signature of the automatic rule (None for the manual mode), `nospot` the offered types that do
+    not support Spot."""
     item = item or {}
     gpus = {}
     for t, n in _load(item.get("gpus"), {}).items():
@@ -171,6 +183,8 @@ def parse_state(item):
     return {
         "version": int(item.get("version", 0) or 0),
         "families": _load(item.get("families"), []),
+        "setting": _load(item.get("setting"), []) or None,
+        "nospot": sorted(t for t in _load(item.get("nospot"), []) if isinstance(t, str)),
         "groups": _clean_groups(_load(item.get("groups"), {})),
         "gpus": gpus,
         "offered": offered,
@@ -196,6 +210,8 @@ def write_state(table, state, now):
     item = {
         "cacheKey": STATE_KEY, "version": state["version"] + 1,
         "families": json.dumps(state["families"]),
+        "setting": json.dumps(state.get("setting") or []),
+        "nospot": json.dumps(sorted(state.get("nospot") or [])),
         "groups": json.dumps(state["groups"], sort_keys=True),
         "gpus": json.dumps(state["gpus"], sort_keys=True),
         "offered": json.dumps(state["offered"], sort_keys=True),

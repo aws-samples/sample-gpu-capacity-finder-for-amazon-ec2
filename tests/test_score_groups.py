@@ -174,8 +174,8 @@ def test_config_state_follows_the_registry():
 # ---------------------------------------------------------------- state
 def test_the_state_round_trips_with_a_version_check():
     t = Table()
-    assert sg.read_state(t) == {"version": 0, "families": [], "groups": {}, "gpus": {}, "offered": {},
-                                "dailyAt": 0, "updatedAt": 0}
+    assert sg.read_state(t) == {"version": 0, "families": [], "setting": None, "nospot": [], "groups": {}, "gpus": {},
+                                "offered": {}, "dailyAt": 0, "updatedAt": 0}
     state = {**sg.read_state(t), "families": sg.signature(PATTERNS), "groups": merge({}, {"us-east-1": ["g6e.12xlarge"]}),
              "gpus": dict(GPUS), "offered": {"us-east-1": ["g6e.12xlarge"]}, "dailyAt": NOW}
     assert sg.write_state(t, state, NOW)
@@ -212,3 +212,41 @@ def test_a_new_family_setting_drops_the_sizes_it_no_longer_matches():
     assert got["p5/8"] == start["p5/8"]
     # A setting that matches no size of a group drops the group.
     assert "g6e/4" not in sg.merge(start, {}, ["g6e.48xlarge", "p5.*"], (), {}, NOW)
+
+
+# ----------------------------------------------- the automatic mode in the state
+AUTO_SETTING = ["auto", "generations=3", "min=g=6,p=5,trn=2"]
+
+
+def test_the_automatic_mode_rebuilds_only_when_its_rule_changes():
+    built = {"version": 3, "families": ["g7.*", "p5.*", "!g6.*"], "setting": AUTO_SETTING}
+    # The families the rule picked may change at the daily update: no bootstrap for that.
+    assert not sg.needs_bootstrap(built, [], AUTO_SETTING)
+    assert not sg.needs_bootstrap({**built, "families": ["p5.*"]}, [], AUTO_SETTING)
+    # A new rule (a deploy changed a value) builds again, and so does the first deploy.
+    assert sg.needs_bootstrap(built, [], ["auto", "generations=2", "min=g=6,p=5,trn=2"])
+    assert sg.needs_bootstrap({"version": 0, "setting": None, "families": []}, [], AUTO_SETTING)
+    assert not sg.needs_bootstrap(None, [], AUTO_SETTING)
+
+
+def test_a_switch_between_the_modes_builds_again():
+    manual = {"version": 2, "families": sg.signature(PATTERNS), "setting": None}
+    assert not sg.needs_bootstrap(manual, PATTERNS)
+    # A deploy that now sets the automatic rule, and one that goes back to a list.
+    assert sg.needs_bootstrap(manual, [], AUTO_SETTING)
+    assert sg.needs_bootstrap({**manual, "setting": AUTO_SETTING}, PATTERNS)
+
+
+def test_the_setting_and_the_types_without_spot_round_trip():
+    t = Table()
+    state = {**sg.read_state(t), "families": ["g7.*", "!g6.*"], "setting": AUTO_SETTING, "nospot": ["p9.48xlarge", "g7.xlarge"],
+             "dailyAt": NOW}
+    assert sg.write_state(t, state, NOW)
+    got = sg.read_state(t)
+    assert got["setting"] == AUTO_SETTING and got["nospot"] == ["g7.xlarge", "p9.48xlarge"]
+    assert got["families"] == ["g7.*", "!g6.*"]
+
+
+def test_a_trainium_group_is_named_in_chips():
+    assert sg.label("trn2/16") == "trn2 · 16 Trainium chips"
+    assert sg.label("g6e/1") == "g6e · 1 GPU" and sg.label("p5/8") == "p5 · 8 GPUs"

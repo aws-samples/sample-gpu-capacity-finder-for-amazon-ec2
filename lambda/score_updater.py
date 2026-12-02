@@ -5,11 +5,12 @@ grants new request configurations. EventBridge runs it every 15 minutes, at minu
 
 Each run decides what to do:
 
-* BOOTSTRAP (no stored groups yet, or a deploy changed spotScoreFamilies) and DAILY UPDATE (the
+* BOOTSTRAP (no stored groups yet, or a deploy changed the Spot score setting) and DAILY UPDATE (the
   first run at or after 00:30 UTC each day): refresh the enabled Region list, what each Region
-  sells of the scored families, and the GPU count of new sizes; add new Regions, sizes and groups
-  to the stored lists (append-only, score_groups.merge); remove excluded Regions. A Region whose
-  lookup failed changes nothing.
+  sells, which families are scored (the automatic mode picks them from what EC2 offers:
+  families.auto_patterns), and the accelerator count of new sizes; add new Regions, sizes and groups
+  to the stored lists (score_groups.merge: a size that is no longer scored leaves its group);
+  remove excluded Regions. A Region whose lookup failed changes nothing.
 * Then every run is a WARM run: repeat every granted configuration (free) whose cached answer is
   older than the refresh interval, and grant PLANNED configurations through the governor when
   there is room (no membership change). Answers go to the shared cache items and the score
@@ -42,7 +43,9 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 TABLE_NAME = os.environ.get("OFFERING_CACHE_TABLE_NAME", "")
-SPOT_SCORE_FAMILIES = families.score_patterns_or_default(os.environ.get("SPOT_SCORE_FAMILIES", "").split(","))
+SCORE_SETTING = families.score_setting(os.environ)
+# The manual list (the automatic mode stores the families it picked with the groups instead).
+SPOT_SCORE_FAMILIES = SCORE_SETTING.get("patterns", [])
 CONFIGS_PER_DAY = int(os.environ.get("SPOT_SCORE_CONFIGS_PER_DAY", "40"))
 BUDGET = spot_configs.Budget(CONFIGS_PER_DAY, CONFIGS_PER_DAY)
 # Minutes an answer stays current: a warm run repeats a configuration whose answer is older than
@@ -142,11 +145,22 @@ def region_offerings(region, patterns):
     return sorted(t for t in found if families.scored(t, patterns))
 
 
-def offerings(names, patterns):
-    """{region: [scored types]} for the Regions whose lookup answered; a failed one is left out."""
+def region_offerings_all(region):
+    """Every page-set type (g, p, trn by the naming rule) the Region sells: the automatic mode picks
+    its families from these. Raises on failure."""
+    pager = client(region).get_paginator("describe_instance_type_offerings")
+    found = set()
+    for page in pager.paginate(LocationType="region", Filters=[{"Name": "instance-type", "Values": list(families.WILDCARDS)}]):
+        found.update(o["InstanceType"] for o in page["InstanceTypeOfferings"])
+    return sorted(t for t in found if families.tracked(t))
+
+
+def offerings(names, patterns, lookup=None):
+    """{region: [types]} for the Regions whose lookup answered; a failed one is left out. By default
+    the scored types of `patterns`; `lookup(region)` asks for something else."""
     def one(region):
         try:
-            return region, region_offerings(region, patterns)
+            return region, lookup(region) if lookup else region_offerings(region, patterns)
         except (ClientError, BotoCoreError) as err:
             logger.warning("offering lookup failed in %s (%s); its groups stay as they are", region, _code(err))
             return region, None
@@ -158,9 +172,22 @@ def offerings(names, patterns):
 GPU_LOOKUP_REGIONS = 3
 
 
-def gpu_counts(offered, known):
-    """{type: GPU count} for the offered types without a stored count: DescribeInstanceTypes in a
-    Region that sells them (GpuInfo.Gpus[0].Count; 0 for a type without GPU information). When the
+def accelerator_count(info):
+    """The number of accelerators of one DescribeInstanceTypes item: the GPUs (GpuInfo, which also
+    holds Trainium3), else the Neuron devices (NeuronInfo, Trainium2); 0 for a type that reports
+    neither."""
+    gpus = (info.get("GpuInfo") or {}).get("Gpus") or [{}]
+    count = int(gpus[0].get("Count") or 0)
+    if count:
+        return count
+    devices = (info.get("NeuronInfo") or {}).get("NeuronDevices") or [{}]
+    return int(devices[0].get("Count") or 0)
+
+
+def gpu_counts(offered, known, spot=None):
+    """{type: accelerator count} for the offered types without a stored count: DescribeInstanceTypes
+    in a Region that sells them (accelerator_count: 0 for a type without accelerator information).
+    When `spot` is a dict, it gets {type: True or False}, whether the type supports Spot. When the
     call fails in one Region, its types are asked in the next Region that sells them (Regions in
     name order, at most GPU_LOOKUP_REGIONS); a type that fails everywhere stays unknown until the
     next daily update."""
@@ -176,8 +203,7 @@ def gpu_counts(offered, known):
             out = {}
             for page in client(region).get_paginator("describe_instance_types").paginate(InstanceTypes=types):
                 for t in page["InstanceTypes"]:
-                    gpus = (t.get("GpuInfo") or {}).get("Gpus") or [{}]
-                    out[t["InstanceType"]] = int(gpus[0].get("Count") or 0)
+                    out[t["InstanceType"]] = (accelerator_count(t), "spot" in (t.get("SupportedUsageClasses") or []))
             return types, out
         except (ClientError, BotoCoreError, KeyError, TypeError, ValueError) as err:
             logger.warning("GPU count lookup failed in %s (%s)", region, _code(err))
@@ -197,32 +223,71 @@ def gpu_counts(offered, known):
             if part is None:
                 failed.update(types)
             else:
-                found.update(part)
+                found.update({t: count for t, (count, _) in part.items()})
+                if spot is not None:
+                    spot.update({t: has_spot for t, (_, has_spot) in part.items()})
     return found
+
+
+def _auto():
+    return SCORE_SETTING["mode"] == "auto"
+
+
+def pick_families(names, patterns=None, keep=None, skip=()):
+    """(patterns, {region: [scored types]}) for the daily update, or None when no Region answered.
+    Manual mode (or an explicit `patterns` list): the list of spotScoreFamilies and what each Region
+    sells of it. Automatic mode:
+    ask every Region for all the accelerator types it sells, let families.auto_patterns pick the
+    families from that (the newest generations), and keep the types of those families. `skip` are
+    types known to have no Spot support or no accelerator count: they do not take a generation slot.
+    When a Region did not answer, the families in `keep` (the stored ones) stay in the list, because
+    that Region may be the only seller of one of them."""
+    if patterns is not None or not _auto():
+        patterns = list(patterns or SPOT_SCORE_FAMILIES)
+        found = offerings(names, patterns)
+        return (patterns, found) if found else None
+    everything = offerings(names, [], lookup=region_offerings_all)
+    if not everything:
+        return None
+    patterns = families.auto_patterns({t for types in everything.values() for t in types} - set(skip), SCORE_SETTING)
+    if keep and len(everything) < len(names):
+        kept = [p for p in keep if not p.startswith("!")]
+        patterns = sorted({p for p in patterns if not p.startswith("!")} | set(kept)) + [p for p in patterns if p.startswith("!")]
+    return patterns, {r: sorted(t for t in types if families.scored(t, patterns)) for r, types in everything.items()}
 
 
 def daily_update(state, now, patterns=None):
     """The state after one daily update (or bootstrap), stored with a conditional write. When no
     Region list or no offering lookup answers, the stored groups stay as they are and the update is
-    tried again at the next run."""
-    patterns = list(patterns or SPOT_SCORE_FAMILIES)
+    tried again at the next run. `patterns` replaces the configured list (manual mode)."""
     names = enabled_regions(now)
     if not names:
         logger.warning("daily update skipped: no Region list")
         return state, False
-    found_offers = offerings(names, patterns)
-    if not found_offers:
+    skip = set(state.get("nospot") or []) | {t for t, count in state["gpus"].items() if not count}
+    picked = pick_families(names, patterns, keep=state.get("families"), skip=skip)
+    if picked is None:
         logger.warning("daily update skipped: no offering lookup answered")
         return state, False
-    gpus = {**state["gpus"], **gpu_counts(found_offers, state["gpus"])}
+    patterns_given = patterns
+    patterns, found_offers = picked
+    spot = {}
+    gpus = {**state["gpus"], **gpu_counts(found_offers, state["gpus"], spot)}
+    # Types that EC2 reports without Spot support get no group in the automatic mode (a request for
+    # them would use one of the few daily configurations for nothing). A type is asked once.
+    nospot = (set(state.get("nospot") or []) | {t for t, ok in spot.items() if not ok}) - {t for t, ok in spot.items() if ok}
+    auto = _auto() and patterns_given is None
+    if auto:
+        found_offers = {r: [t for t in types if t not in nospot] for r, types in found_offers.items()}
     seen = region_slots.read_first_seen(table())
     first_seen = seen[1] if seen else {}
     groups = score_groups.merge(state["groups"], score_groups.collect(found_offers, gpus, patterns), patterns,
                                 region_list.EXCLUDED, first_seen, now)
     offered = {r: ts for r, ts in state["offered"].items() if r in names and r not in region_list.EXCLUDED}
     offered.update(found_offers)
-    new = {**state, "families": score_groups.signature(patterns), "groups": groups, "gpus": gpus,
-           "offered": offered, "dailyAt": now}
+    new = {**state, "families": patterns if auto else score_groups.signature(patterns),
+           "setting": families.setting_signature(SCORE_SETTING) if auto else None,
+           "nospot": sorted(nospot), "groups": groups, "gpus": gpus, "offered": offered, "dailyAt": now}
     if not score_groups.write_state(table(), new, now):
         # Not stored (another writer, or a failed write): the run goes on with the stored groups, so
         # nothing is granted for a membership that was never stored.
@@ -331,7 +396,8 @@ def handler(_event, _context):
         if state is None:
             return {"skipped": "state-unreadable"}
         mode = "warm"
-        if score_groups.needs_bootstrap(state, SPOT_SCORE_FAMILIES):
+        if score_groups.needs_bootstrap(state, SPOT_SCORE_FAMILIES,
+                                        families.setting_signature(SCORE_SETTING) if _auto() else None):
             mode = "bootstrap"
         elif score_groups.daily_due(state, now):
             # Membership changes only at the scheduled daily update and the bootstrap; the event

@@ -47,14 +47,14 @@ def test_launch_is_scoped_to_tag_and_families_in_every_region():
     assert len(launch["Resource"]) == 1 and ":ec2:*:" in json.dumps(launch["Resource"])
     # The rule's coarse wildcards (StringLike cannot express "a digit follows"); spotScoreFamilies
     # never widens them. The API refuses a type the rule leaves out before it launches anything.
-    assert launch["Condition"]["StringLike"]["ec2:InstanceType"] == ["g*", "p*"]
+    assert launch["Condition"]["StringLike"]["ec2:InstanceType"] == ["g*", "p*", "trn*"]
     assert "ec2:InstanceType" not in launch["Condition"]["StringEquals"]
     assert launch["Condition"]["StringEquals"]["aws:RequestTag/gpu-capacity-finder-probe"] == "true"
 
 
 def test_launch_condition_covers_the_rule_without_any_extra_setting():
     launch = [s for s in statements(synth()) if s.get("Sid") == "LaunchTaggedProbeInstance"][0]
-    assert launch["Condition"]["StringLike"]["ec2:InstanceType"] == ["g*", "p*"]
+    assert launch["Condition"]["StringLike"]["ec2:InstanceType"] == ["g*", "p*", "trn*"]
 
 
 @pytest.mark.parametrize("ctx", [{}, {"enableNotifications": "false"}, {"enableTestLaunch": "false"}])
@@ -494,7 +494,9 @@ def test_spot_score_budget_reaches_the_updater_and_the_api():
                     "INSTANCE_FAMILIES", "ENABLE_SPOT_PROBE"} & set(names)
         # The notifier never creates a configuration: it gets no budget setting.
         if f["Properties"].get("Handler") == "notifier.handler":
-            assert not any(k.startswith("SPOT_SCORE_") and k != "SPOT_SCORE_FAMILIES" for k in names)
+            setting = {"SPOT_SCORE_MODE", "SPOT_SCORE_FAMILIES", "SPOT_SCORE_GENERATIONS", "SPOT_SCORE_MIN_GENERATION",
+                       "SPOT_SCORE_EXCLUDE"}
+            assert not any(k.startswith("SPOT_SCORE_") and k not in setting for k in names)
 
 
 def test_the_score_updater_runs_every_fifteen_minutes_on_the_quarter_hour():
@@ -688,7 +690,8 @@ def test_every_function_gets_the_excluded_regions_and_the_families_that_need_the
     t = synth(excludeRegions="me-south-1,af-south-1", spotScoreFamilies="p5.*,g6e.*", enableNotifications="true")
     for handler in ("api.handler", "notifier.handler", "score_updater.handler"):
         t.has_resource_properties("AWS::Lambda::Function", {"Handler": handler, "Environment": {"Variables": Match.object_like({
-            "EXCLUDE_REGIONS": "me-south-1,af-south-1", "SPOT_SCORE_FAMILIES": "p5.*,g6e.*"})}})
+            "EXCLUDE_REGIONS": "me-south-1,af-south-1", "SPOT_SCORE_MODE": "manual",
+            "SPOT_SCORE_FAMILIES": "p5.*,g6e.*"})}})
     t.has_resource_properties("AWS::Lambda::Function", {"Handler": "cleanup.handler", "Environment": {"Variables": {
         "EXCLUDE_REGIONS": "me-south-1,af-south-1"}}})
 
@@ -833,7 +836,7 @@ def test_test_launch_fleet_and_template_statements_carry_the_probe_tag_condition
     assert _arn_suffixes(tags["Resource"]) == {"instance/*", "volume/*", "network-interface/*", "fleet/*",
                                                "launch-template/*"}
     # The instance-type condition stays on RunInstances of the instance; no DeleteFleets anywhere.
-    assert by_sid(t, "LaunchTaggedProbeInstance")[0]["Condition"]["StringLike"] == {"ec2:InstanceType": ["g*", "p*"]}
+    assert by_sid(t, "LaunchTaggedProbeInstance")[0]["Condition"]["StringLike"] == {"ec2:InstanceType": ["g*", "p*", "trn*"]}
     assert not [s for s in statements(t) if "ec2:DeleteFleets" in str(s["Action"])]
     # Every launch template action outside these statements is scoped by the tag too.
     for st in statements(t):
@@ -918,3 +921,15 @@ def test_a_failed_score_updater_run_is_not_retried_asynchronously():
     configs = [c["Properties"] for c in t.find_resources("AWS::Lambda::EventInvokeConfig").values()
                if c["Properties"]["FunctionName"] == {"Ref": fn_id}]
     assert len(configs) == 1 and configs[0]["MaximumRetryAttempts"] == 0
+
+
+def test_the_spot_score_families_follow_the_newest_generations_unless_a_list_is_set():
+    t = synth()
+    for handler in ("api.handler", "notifier.handler", "score_updater.handler"):
+        t.has_resource_properties("AWS::Lambda::Function", {"Handler": handler, "Environment": {"Variables": Match.object_like({
+            "SPOT_SCORE_MODE": "auto", "SPOT_SCORE_FAMILIES": "", "SPOT_SCORE_GENERATIONS": "3",
+            "SPOT_SCORE_MIN_GENERATION": "g=6,p=5,trn=2", "SPOT_SCORE_EXCLUDE": "g6.*,g6f.*,trn2.3xlarge"})}})
+    t = synth(spotScoreGenerations="2", spotScoreMinGeneration="g=7,p=6,trn=3", spotScoreExclude="g7.*")
+    t.has_resource_properties("AWS::Lambda::Function", {"Handler": "score_updater.handler", "Environment": {
+        "Variables": Match.object_like({"SPOT_SCORE_MODE": "auto", "SPOT_SCORE_GENERATIONS": "2",
+                                        "SPOT_SCORE_MIN_GENERATION": "g=7,p=6,trn=3", "SPOT_SCORE_EXCLUDE": "g7.*"})}})

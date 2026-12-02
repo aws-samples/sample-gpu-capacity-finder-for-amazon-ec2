@@ -79,8 +79,7 @@ class Ec2:
             self._log("DescribeInstanceTypes", kwargs)
             if w.fail_gpus or self.region in w.fail_gpus_in:
                 raise ClientError({"Error": {"Code": "RequestLimitExceeded", "Message": "x"}}, "DescribeInstanceTypes")
-            return [{"InstanceTypes": [{"InstanceType": t, "GpuInfo": {"Gpus": [{"Count": w.gpus[t]}]}}
-                                       for t in kwargs["InstanceTypes"]]}]
+            return [{"InstanceTypes": [w.type_info(t) for t in kwargs["InstanceTypes"]]}]
         if name == "get_spot_placement_scores":
             self._log("GetSpotPlacementScores", kwargs)
             assert set(kwargs) == {"InstanceTypes", "TargetCapacity", "RegionNames"} and kwargs["TargetCapacity"] == 1
@@ -101,9 +100,12 @@ class World:
     """Every Region's EC2 at once: what each Region sells, the GPU count per type, and the Spot
     placement score answers (`refuse`: fingerprints of requests AWS refuses for the limit)."""
 
-    def __init__(self, sells, gpus, enabled=None):
+    def __init__(self, sells, gpus, enabled=None, neuron=None, nospot=()):
         self.sells = {r: list(t) for r, t in sells.items()}
         self.gpus = dict(gpus)
+        # Types counted in NeuronInfo (Trainium2), and types without Spot support.
+        self.neuron = dict(neuron or {})
+        self.nospot = set(nospot)
         self.enabled = list(enabled or sorted(sells))
         self.log = []
         self.lock = threading.Lock()
@@ -117,6 +119,15 @@ class World:
 
     def client(self, region):
         return Ec2(region, self)
+
+    def type_info(self, itype):
+        """One DescribeInstanceTypes item: GpuInfo, or NeuronInfo for a Neuron type, or neither."""
+        item = {"InstanceType": itype, "SupportedUsageClasses": ["on-demand"] + ([] if itype in self.nospot else ["spot"])}
+        if itype in self.neuron:
+            item["NeuronInfo"] = {"NeuronDevices": [{"Count": self.neuron[itype], "Name": "Trainium2"}]}
+        elif itype in self.gpus:
+            item["GpuInfo"] = {"Gpus": [{"Count": self.gpus[itype]}]}
+        return item
 
     def sps_outcome(self, kwargs):
         if self.refuse_all:

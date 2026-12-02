@@ -32,6 +32,18 @@ from cdk_nag import NagSuppressions
 from constructs import Construct, IConstruct
 
 
+def score_env(cfg):
+    """The environment of the functions that read the Spot score setting (lambda/families.score_setting):
+    the mode, the manual list, and the three values of the automatic rule."""
+    return {
+        "SPOT_SCORE_MODE": cfg["spot_score_mode"],
+        "SPOT_SCORE_FAMILIES": ",".join(cfg["spot_score_families"]),
+        "SPOT_SCORE_GENERATIONS": str(cfg["spot_score_generations"]),
+        "SPOT_SCORE_MIN_GENERATION": cfg["spot_score_min_generation"],
+        "SPOT_SCORE_EXCLUDE": cfg["spot_score_exclude"],
+    }
+
+
 def as_list(value):
     """A policy statement's Action as a list (the resolved template holds a string or a list)."""
     return value if isinstance(value, list) else [value]
@@ -283,7 +295,7 @@ class FinderStack(Stack):
             log_group=updater_logs,
             environment={
                 "EXCLUDE_REGIONS": ",".join(cfg["exclude_regions"]),
-                "SPOT_SCORE_FAMILIES": ",".join(cfg["spot_score_families"]),
+                **score_env(cfg),
                 "SPOT_SCORE_CONFIGS_PER_DAY": str(cfg["spot_score_configs_per_day"]),
                 "SPOT_SCORE_CACHE_MINUTES": str(cfg["spot_score_cache_minutes"]),
                 "OFFERING_CACHE_TABLE_NAME": offering_cache.table_name,
@@ -300,7 +312,7 @@ class FinderStack(Stack):
         # ------------------------------------------------------------- API
         env = {
             "EXCLUDE_REGIONS": ",".join(cfg["exclude_regions"]),
-            "SPOT_SCORE_FAMILIES": ",".join(cfg["spot_score_families"]),
+            **score_env(cfg),
             "SCORE_UPDATER_FUNCTION": updater_fn.function_name,
             "TABLE_NAME": table.table_name,
             "ENABLE_PROBE": "true" if cfg["enable_probe"] else "false",
@@ -711,7 +723,7 @@ class FinderStack(Stack):
                 log_group=notifier_logs,
                 environment={
                     "EXCLUDE_REGIONS": env["EXCLUDE_REGIONS"],
-                    "SPOT_SCORE_FAMILIES": env["SPOT_SCORE_FAMILIES"],
+                    **score_env(cfg),
                     "SUBSCRIPTIONS_TABLE_NAME": subscriptions.table_name,
                     "TOPIC_ARN": topic.topic_arn,
                     "SITE_URL": site_url,

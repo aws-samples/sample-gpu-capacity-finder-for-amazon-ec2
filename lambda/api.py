@@ -81,10 +81,13 @@ logger.setLevel(logging.INFO)
 # excludeRegions (read_regions).
 HOME_REGION = os.environ.get("AWS_REGION") or score_groups.ENDPOINT
 REGIONS = [HOME_REGION]
-# The families that get Spot placement scores: the spotScoreFamilies setting (instance-type
-# patterns, lambda/families.py), the default list when it is missing. Every other part of the page
-# covers every GPU family by the naming rule (families.tracked).
-SPOT_SCORE_FAMILIES = families.score_patterns_or_default(os.environ.get("SPOT_SCORE_FAMILIES", "").split(","))
+# The families that get Spot placement scores. Automatic mode (the default): the list comes from the
+# stored score groups, which the daily update fills with the newest generations
+# (families.auto_patterns), see score_patterns(). Manual mode: the spotScoreFamilies setting
+# (instance-type patterns, lambda/families.py). Every other part of the page covers every GPU
+# family by the naming rule (families.tracked).
+SCORE_SETTING = families.score_setting(os.environ)
+SPOT_SCORE_FAMILIES = SCORE_SETTING["patterns"] if SCORE_SETTING["mode"] == "manual" else []
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 # Offering items are served past their freshness window while they are asked again
 # (stale-while-revalidate): OFFERING_CACHE_HOURS ends the freshness window ("refreshAfter" on the
@@ -571,15 +574,27 @@ def tracked_description():
     return families.rule_text()
 
 
+def score_patterns():
+    """The Spot score patterns now: the spotScoreFamilies list (manual), or what the last daily
+    update stored for the automatic rule (empty until the first build)."""
+    if SCORE_SETTING["mode"] == "auto":
+        return families.current_patterns(SCORE_SETTING, _groups_state_or_none())
+    return SPOT_SCORE_FAMILIES
+
+
 def scored(itype):
-    """True when the deployment requests Spot placement scores for the type (spotScoreFamilies)."""
-    return matches_families(itype) and families.scored(itype, SPOT_SCORE_FAMILIES)
+    """True when the deployment requests Spot placement scores for the type (the automatic rule or
+    spotScoreFamilies)."""
+    return matches_families(itype) and families.scored(itype, score_patterns())
 
 
 def need_scored(itype):
     """A Spot score route or alert takes only a type the deployment scores (spotScoreFamilies)."""
     if not scored(itype):
-        listed = families.description(SPOT_SCORE_FAMILIES)
+        listed = families.description(score_patterns())
+        if not listed:
+            raise HttpError(400, "this deployment has not chosen the families for Spot placement scores yet; try again in a minute",
+                            "sps-not-scored", {"type": itype, "families": ""})
         raise HttpError(400, f"this deployment requests Spot placement scores only for {listed}", "sps-not-scored",
                         {"type": itype, "families": listed})
     return itype
@@ -653,6 +668,7 @@ def get_config(_q, _claims):
     info = _region_info()
     now = _epoch()
     state = _groups_state_or_none()
+    patterns = score_patterns()
     groups = _scored_groups(state)
     return {
         # Every Region the routes cover: the enabled Regions minus excludeRegions. Test launches run
@@ -666,8 +682,11 @@ def get_config(_q, _claims):
         # The page covers every GPU family (trackedFamilyRule); Spot placement scores cover the
         # spotScoreFamilies only: the family names ("p5") and the patterns they come from ("p5.*").
         "trackedFamilyRule": families.rule_text(),
-        "spotScoreFamilies": families.names(SPOT_SCORE_FAMILIES),
-        "spotScoreFamilyPatterns": list(SPOT_SCORE_FAMILIES),
+        "spotScoreFamilies": families.names(patterns),
+        "spotScoreFamilyPatterns": list(patterns),
+        # automatic: the newest generations (spotScoreRule); manual: the spotScoreFamilies list.
+        "spotScoreMode": SCORE_SETTING["mode"],
+        "spotScoreRule": _score_rule(),
         # Which types share one Region-level score: one family and one GPU count per instance.
         "spotScoreGrouping": "family+gpus",
         "spotScoreEndpoint": score_groups.ENDPOINT,
@@ -1058,7 +1077,18 @@ def _score_state(state):
     unavailable (the stored groups cannot be read)."""
     if state is None:
         return "unavailable"
-    return "building" if score_groups.needs_bootstrap(state, SPOT_SCORE_FAMILIES) else "ready"
+    auto = SCORE_SETTING["mode"] == "auto"
+    patterns = state.get("families") if auto else SPOT_SCORE_FAMILIES
+    return "building" if score_groups.needs_bootstrap(
+        state, patterns, families.setting_signature(SCORE_SETTING) if auto else None) else "ready"
+
+
+def _score_rule():
+    """The automatic rule in numbers for the page (None in manual mode)."""
+    if SCORE_SETTING["mode"] != "auto":
+        return None
+    return {"generations": SCORE_SETTING["generations"], "minGeneration": dict(SCORE_SETTING["min_generation"]),
+            "exclude": list(SCORE_SETTING["exclude"])}
 
 
 def _request_bootstrap(now):
@@ -2944,6 +2974,10 @@ def body_int(body, name, low, high):
 def _subscription_view(item):
     name = alerts.PARAMS[item["signal"]][0]
     state, reason = alerts.state_view(item)
+    # A Spot score alert for a type that is no longer scored (a newer generation moved the window) is skipped by
+    # the notifier; say so instead of leaving it looking active.
+    if item["signal"] == alerts.SPOT_SCORE and score_patterns() and not scored(item["instanceType"]):
+        state, reason = "not-scored", None
     view = {
         "id": item["sk"],
         "region": item["region"],

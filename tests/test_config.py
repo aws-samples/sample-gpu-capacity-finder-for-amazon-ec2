@@ -14,19 +14,21 @@ def test_defaults():
     assert cfg["cooldown_minutes"] == 15
     # No configured Region list: every feature uses the enabled Regions minus excludeRegions.
     assert "regions" not in cfg and cfg["exclude_regions"] == []
-    # The default Spot score families.
-    assert cfg["spot_score_families"] == ["g6e.*", "g7.*", "g7e.*", "p5.*", "p5e.*", "p5en.*", "p6-b200.*", "p6-b300.*"]
+    # The default Spot score families follow the newest generations (the updater picks them).
+    assert cfg["spot_score_mode"] == "auto" and cfg["spot_score_families"] == []
+    assert cfg["spot_score_generations"] == 3 and cfg["spot_score_min_generation"] == "g=6,p=5,trn=2"
+    assert cfg["spot_score_exclude"] == "g6.*,g6f.*,trn2.3xlarge"
     # The probe IAM condition covers the rule, because StringLike cannot express "a digit follows".
-    assert cfg["probe_type_patterns"] == ["g*", "p*"]
+    assert cfg["probe_type_patterns"] == ["g*", "p*", "trn*"]
     assert cfg["max_test_launches_per_day"] == 100 and cfg["spot_score_configs_per_day"] == 40
 
 
 def test_overrides():
     cfg = parse_context(ctx(spotScoreFamilies="p5.*, g7*, p5.*", enableTestLaunch="false",
                             testLaunchCooldownMinutes="30", stackName="finder-2", maxTestLaunchesPerDay="7"))
-    assert cfg["spot_score_families"] == ["p5.*", "g7*"]
+    assert cfg["spot_score_mode"] == "manual" and cfg["spot_score_families"] == ["p5.*", "g7*"]
     # The Spot score families never widen the probe condition.
-    assert cfg["probe_type_patterns"] == ["g*", "p*"]
+    assert cfg["probe_type_patterns"] == ["g*", "p*", "trn*"]
     assert cfg["enable_probe"] is False
     assert cfg["cooldown_minutes"] == 30 and cfg["max_test_launches_per_day"] == 7
 
@@ -35,7 +37,7 @@ def test_overrides():
     ("stackName", "1bad"), ("stackName", "a" * 41), ("excludeRegions", "us-east"), ("excludeRegions", " , "),
     ("spotScoreFamilies", "p5"), ("spotScoreFamilies", "P5.*"), ("spotScoreFamilies", "*"), ("spotScoreFamilies", "p5.*;rm"),
     ("spotScoreFamilies", "p[45].*"), ("spotScoreFamilies", " , "), ("spotScoreFamilies", ",".join(f"p{i}*" for i in range(21))),
-    ("spotScoreFamilies", "p5." + "x" * 21), ("spotScoreFamilies", "trn2.*"), ("spotScoreFamilies", "gr6.*"),
+    ("spotScoreFamilies", "p5." + "x" * 21), ("spotScoreFamilies", "trn1.*"), ("spotScoreFamilies", "gr6.*"),
     ("instanceTypes", "p5.48xlarge"), ("enableTestLaunch", "yes"), ("testLaunchCooldownMinutes", "abc"),
     ("testLaunchCooldownMinutes", "0"), ("testLaunchCooldownMinutes", "1441"),
     ("stackName", "aws-gpu"), ("stackName", "my-Amazon-finder"), ("stackName", "CognitoTest"),
@@ -46,7 +48,7 @@ def test_rejects_bad_values(key, value):
         parse_context(ctx(**{key: value}))
 
 
-@pytest.mark.parametrize("value", ["g*", "p*"])
+@pytest.mark.parametrize("value", ["g*", "p*", "trn*"])
 def test_letter_only_family_patterns_are_rejected_with_the_rule(value):
     with pytest.raises(ConfigError, match="generation digit") as err:
         parse_context(ctx(spotScoreFamilies=value))
@@ -199,11 +201,15 @@ def test_the_stack_reads_exactly_the_18_settings_of_v4():
                "regionScope", "regions", "testLaunchRegions", "instanceFamilies", "enableSpotTestLaunch", "enableProbe",
                "enableSpotProbe", "probeCooldownMinutes", "maxProbesPerUserPerDay",
                "spotScoreNewConfigsPerDay", "spotScoreReservePerDay", "spotScoreMaxConfigs"}
-    assert set(asked) - removed == set(SETTINGS)
+    # The three settings of the automatic Spot score families apply only while spotScoreFamilies is
+    # not set, so this manual set does not give them a value.
+    automatic = {"spotScoreGenerations", "spotScoreMinGeneration", "spotScoreExclude"}
+    assert set(asked) - removed - automatic == set(SETTINGS)
     assert len(SETTINGS) == 18
     cfg = parse_context(lambda key: SETTINGS.get(key))
-    # One entry per setting, plus probe_type_patterns, which the rule derives rather than reads.
-    assert len(cfg) == 19
+    # One entry per setting, plus probe_type_patterns, which the rule derives rather than reads, and
+    # the Spot score mode and the three values of the automatic rule.
+    assert len(cfg) == 23
 
 
 def test_max_probes_per_user_per_day_default_and_override():
@@ -284,3 +290,33 @@ def test_the_deployment_wide_test_launch_cap_can_be_turned_off():
 def test_exclude_regions_refuses_the_spot_score_endpoint(value):
     with pytest.raises(ConfigError, match="excludeRegions must not list us-east-1.*Spot placement score"):
         parse_context(ctx(excludeRegions=value))
+
+
+def test_the_automatic_spot_score_settings():
+    cfg = parse_context(ctx(spotScoreGenerations="2", spotScoreMinGeneration="g=7, p=6", spotScoreExclude="g7.*, trn2.3xlarge"))
+    assert cfg["spot_score_mode"] == "auto" and cfg["spot_score_generations"] == 2
+    # A letter that is left out keeps its default minimum (trn=2).
+    assert cfg["spot_score_min_generation"] == "g=7,p=6,trn=2" and cfg["spot_score_exclude"] == "g7.*,trn2.3xlarge"
+    assert parse_context(ctx(spotScoreMinGeneration="g=7"))["spot_score_min_generation"] == "g=7,p=5,trn=2"
+    # An empty exclusion list is allowed: nothing is left out.
+    assert parse_context(ctx(spotScoreExclude=""))["spot_score_exclude"] == ""
+
+
+@pytest.mark.parametrize("key,value", [
+    ("spotScoreGenerations", "0"), ("spotScoreGenerations", "11"), ("spotScoreGenerations", "x"),
+    ("spotScoreMinGeneration", "g6"), ("spotScoreMinGeneration", "x=6"), ("spotScoreMinGeneration", "g=0"),
+    ("spotScoreExclude", "p"), ("spotScoreExclude", "g6.*;rm"), ("spotScoreExclude", "inf2.*"),
+])
+def test_rejects_bad_automatic_spot_score_values(key, value):
+    with pytest.raises(ConfigError, match=key):
+        parse_context(ctx(**{key: value}))
+
+
+def test_the_automatic_values_have_no_effect_next_to_a_manual_list():
+    with pytest.raises(ConfigError, match="spotScoreGenerations"):
+        parse_context(ctx(spotScoreFamilies="p5.*", spotScoreGenerations="2"))
+
+
+def test_a_non_ascii_digit_in_the_minimum_generation_is_a_config_error():
+    with pytest.raises(ConfigError, match="spotScoreMinGeneration has an invalid value"):
+        parse_context(ctx(spotScoreMinGeneration="g=²"))

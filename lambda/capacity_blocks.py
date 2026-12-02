@@ -16,13 +16,14 @@ from datetime import datetime, timedelta, timezone
 from botocore.exceptions import BotoCoreError, ClientError
 
 import cache_reads
+import families
 
 logger = logging.getLogger()
 
 # The fallback when a Region's detected list (supported_types) is unknown: the instance families
 # that support Capacity Blocks for ML, from "Capacity Blocks for ML" in the Amazon EC2 User Guide
 # plus p4de, which EC2 reports as supported. Each entry is the part of the type name before the dot.
-FAMILIES = ("p4d", "p4de", "p5", "p5e", "p5en", "p6-b200", "p6-b300", "p6e-gb200", "trn1", "trn2")
+FAMILIES = ("p4d", "p4de", "p5", "p5e", "p5en", "p6-b200", "p6-b300", "p6e-gb200", "p7-rubin", "trn2", "trn3")
 # Per-Region detection: DescribeInstanceTypes with the supported-usage-class=capacity-block filter
 # lists the instance types that support Capacity Blocks in that Region (trn2 in us-east-2 but not
 # in us-east-1). The answer is cached in the shared cache table under cbtypes#<Region>, asked again
@@ -79,7 +80,8 @@ def is_supported(itype, types):
     or by the FAMILIES fallback when `types` is None (unknown)."""
     if types is None:
         return is_family(itype)
-    return isinstance(itype, str) and itype in types
+    # The page set leaves old generations out (trn1), also when EC2 reports Capacity Blocks for them.
+    return isinstance(itype, str) and itype in types and families.tracked(itype)
 
 
 def support_key(region):

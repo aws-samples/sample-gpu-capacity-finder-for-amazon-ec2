@@ -130,7 +130,7 @@ select:disabled { background-color:#EAEDED; color:#5F6B7A; border-color:#D5DBDB;
 /* Tables */
 .scroll { position:relative; overflow-x:auto; }   /* also the box of hidden-label text inside, so it cannot widen the page */
 /* Room for the usual number of rows, so a table does not grow when its data arrives */
-#cap-table-wrap { min-height:21.5rem; }
+#cap-table-wrap { min-height:0; }
 #cmp-heat-box { min-height:24rem; }
 #q-table { min-height:34rem; }
 /* The signed-out message sits after the app: it takes no room once the app shows */
@@ -158,7 +158,6 @@ td small, th small { color:var(--muted); margin-left:6px; }
 .chips { display:flex; flex-wrap:wrap; gap:8px; }
 .chip { background:#FFFFFF; border:1px solid var(--line); border-radius:2px; padding:4px 10px; max-width:100%; }
 .chip b { margin-left:8px; }
-.chip-sel { border-color:var(--link); box-shadow:inset 0 0 0 1px var(--link); }
 .score { display:inline-block; min-width:1.4em; }
 .s-hi { color:var(--ok); font-weight:700; } .s-mid { color:var(--warn); font-weight:700; } .s-lo { color:var(--bad); font-weight:700; }
 
@@ -237,9 +236,7 @@ button.info:hover, button.info[aria-expanded=true] { background:var(--link-soft)
 .zones-head h3 { margin:0; }
 /* Why the Test launch buttons are off in this Region; the line keeps its height when it is empty, so the table does not move */
 #spot-info-pop { left:0; right:auto; white-space:pre-line; }
-.od-line { margin:4px 0 8px; display:grid; grid-template-columns:minmax(240px, max-content) var(--w-fresh); justify-content:start; align-items:center; gap:4px 12px; line-height:22px; }
 /* The note under the price has its own row, so the price text (or its loading state) never re-wraps it */
-.od-line small { grid-column:1 / -1; margin:0; line-height:18px; }
 button.link.small { padding:0 4px; font-size:13px; }
 code.cli-block { margin:8px 0; padding:8px 10px; user-select:all; }
 .toggle { display:inline-flex; }
@@ -289,7 +286,6 @@ td.c-action { text-align:right; white-space:nowrap; }
 .score-row { min-height:3.4rem; display:grid; grid-template-columns:minmax(0, 1fr) 250px; align-items:center; gap:4px 16px; margin:8px 0 6px; }
 .score-status { min-height:24px; }
 @media (max-width:1023px) { .score-row { grid-template-columns:minmax(0, 1fr); } }
-@media (max-width:600px) { .od-line { grid-template-columns:minmax(0, 1fr); justify-items:start; } }
 .score-row .legend { margin:0; }
 .score-status { display:flex; align-items:center; gap:10px; }
 .score-status .progress { margin:0; }
@@ -365,9 +361,6 @@ button.tchip[aria-expanded=true] { border-color:var(--link); box-shadow:inset 0 
 h3 { font-size:16px; font-weight:700; color:var(--fg); margin:16px 0 2px; }
 .notice.refresh-note { min-height:2.5rem; margin:4px 0 8px; padding:4px 12px; }
 .notice.refresh-note.is-empty { visibility:hidden; }
-#cap-scores { min-height:4.5rem; align-items:flex-start; align-content:flex-start; }
-#cap-type-note { min-height:1.5em; }
-.od-line { min-height:44px; }
 @media (max-width: 600px) { .notice.refresh-note { min-height:4.5rem; } }
 .notice { background:var(--warn-bg); border-left:4px solid var(--warn); color:var(--fg); padding:8px 12px; margin:8px 0 12px; }
 .tag { display:inline-block; margin-left:8px; padding:0 6px; border:1px solid var(--line); border-radius:2px; background:var(--page);
@@ -496,10 +489,13 @@ details summary { cursor:pointer; color:var(--link); font-weight:700; margin:12p
 .af-count { grid-area:count; } .af-days { grid-area:days; } .af-add { grid-area:add; width:100%; padding-left:8px; padding-right:8px; }
 
 /* Medium width: the filters get their own row and the freshness label, info, and action stay at the end of the next row */
-@media (max-width:1023px) {
-  .panel-tools > .panel-filters { grid-column:1 / -1; }
+/* The single-row layout needs about 1280px (filters 720px plus the freshness label, info, and action), so the two-row layout starts there; the filters wrap instead of running into the label. */
+@media (max-width:1279px) {
+  .panel-tools > .panel-filters { grid-column:1 / -1; flex-wrap:wrap; }
   .panel-tools > .badge.fresh, .panel-tools > .info-wrap, .panel-tools > button { grid-row:2; }
   .panel-tools.no-filters > * { grid-row:1; }
+}
+@media (max-width:1023px) {
   .alert-form { grid-template-columns:repeat(3, minmax(0, 1fr)); grid-template-areas:"region signal type" "count days add"; }
 }
 /* Headings can take two lines on a narrow screen; keep room for two so the bar under it stays put */
@@ -556,7 +552,6 @@ details summary { cursor:pointer; color:var(--link); font-weight:700; margin:12p
 /* Test launch: what to test, the market, and the button on one line when there is room */
 .tl-section { margin:16px 0 8px; }
 .tl-form { display:flex; flex-wrap:wrap; align-items:end; gap:8px var(--tool-gap); margin:8px 0 4px; }
-.tl-form .tl-target { flex:1 1 320px; max-width:460px; }
 .tl-form .tl-market { flex:0 1 180px; }
 .tl-today { min-height:1.5em; margin:4px 0; }
 .tl-result { display:flex; flex-direction:column; gap:2px; margin:4px 0 8px; }
@@ -574,3 +569,112 @@ details summary { cursor:pointer; color:var(--link); font-weight:700; margin:12p
 /* Capacity page: a thin line above the score, test launch and zone blocks */
 #panel-capacity section > h3, #panel-capacity .tl-section, #panel-capacity .zones-head { border-top:1px solid var(--line-soft); margin-top:16px; padding-top:14px; }
 #panel-capacity .tl-section h3 { margin-top:0; }
+
+/* Folded sections: the summary reads like a small heading. */
+details.fold > summary { cursor: pointer; font-weight: 600; margin: 0.5rem 0; }
+details.fold[open] > summary { margin-bottom: 0.75rem; }
+
+/* One flowing legend row instead of a three-column grid. */
+.legend.legend-grid { display:flex; flex-wrap:wrap; gap:4px 16px; }
+
+/* Spot score by Region on the capacity tab: a grid, at most 4 cells per row, three lines each. */
+.score-cell { background:#FFFFFF; border:1px solid var(--line); border-radius:2px; padding:8px 10px; display:flex; flex-direction:column; gap:2px; min-width:0; }
+.score-cell .sc-name { font-weight:600; overflow-wrap:anywhere; }
+.score-cell .sc-code { font-size:12px; font-weight:400; }
+.score-cell b { margin:0; font-size:18px; }
+/* The whole cell carries the band colour, the same palette as the heat table. */
+.score-cell.s-hi { background:#CFEBC4; color:#1B4E0C; border-color:#9CCB8B; }
+.score-cell.s-mid { background:#FBE6AE; color:#634400; border-color:#E0C46F; }
+.score-cell.s-lo { background:#F7D3CB; color:#8A1C08; border-color:#E3A396; }
+.score-cell .sc-code, .score-cell b { color:inherit; background:transparent; }
+
+/* On-Demand price on two lines: small label, large price. */
+#cap-od-text { display:flex; flex-direction:column; line-height:1.2; }
+
+/* Availability Zones and Test launch side by side on wide screens, so Test launch is visible without scrolling. */
+.cap-split { display:block; }
+@media (min-width:1100px) {
+  .cap-split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:0 24px; align-items:start; }
+}
+
+/* No reserved gap while the refresh note is empty; lighter Region code in the score cells. */
+#cap-refresh-note.is-empty { min-height:0; height:0; margin:0; padding:0; border:0; overflow:hidden; }
+
+/* ---- On-Demand and Spot tab: summary card, other Regions, Test launch card ---- */
+.cap-summary { gap:12px 32px; margin:8px 0 16px; padding:12px 16px; background:var(--card); border:1px solid var(--line); border-radius:2px; }
+.cap-summary .stat { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.cap-summary .stat-label { font-size:12px; color:var(--muted); }
+.cap-summary .stat-value { font-size:22px; font-weight:700; line-height:1.2; }
+.cap-summary .stat-value small { font-size:13px; font-weight:400; color:var(--muted); }
+.cap-summary .score { padding:0 8px; border-radius:2px; }
+.cap-summary .score.s-hi { background:#CFEBC4; color:#1B4E0C; }
+.cap-summary .score.s-mid { background:#FBE6AE; color:#634400; }
+.cap-summary .score.s-lo { background:#F7D3CB; color:#8A1C08; }
+.tl-jump { display:none; margin-left:auto; }
+#cap-scores { display:block; }
+.cell-grid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin:8px 0; }
+button.score-cell { font:inherit; text-align:left; cursor:pointer; align-items:stretch; }
+button.score-cell:hover { filter:brightness(.97); }
+button.score-cell:focus-visible { outline:2px solid var(--link); outline-offset:2px; }
+.score-cell .sc-line { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+.score-cell .sc-line small { font-size:12px; color:inherit; }
+.regions-title { margin:20px 0 4px; }
+.tl-card { background:var(--card); border:1px solid var(--line) !important; border-radius:2px; padding:14px 16px !important; margin-top:0 !important; }
+.tl-pick { border:0; margin:0 0 8px; padding:0; min-width:0; display:flex; flex-direction:column; gap:6px; }
+.tl-pick legend { padding:0; margin-bottom:4px; }
+.tl-radio { display:flex; align-items:center; gap:8px; }
+.tl-radio[hidden] { display:none; }
+.linklike { background:none; border:0; padding:0; color:var(--link); font:inherit; cursor:pointer; text-align:left; text-decoration:underline; width:fit-content; }
+.cap-split > .cap-main { min-width:0; }
+@media (min-width:1100px) { .tl-card { position:sticky; top:72px; } }
+@media (max-width:1099px) { .tl-jump { display:inline-block; } .cap-split > .tl-card { margin-top:16px !important; } }
+@media (max-width:1023px) { .cell-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+@media (max-width:600px) {
+  #cap-table.cards-sm tr { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px; padding:6px 10px; }
+  #cap-table.cards-sm td, #cap-table.cards-sm tbody th { display:inline; padding:0; text-align:left; }
+  #cap-table.cards-sm td[data-label]::before, #cap-table.cards-sm tbody th[data-label]::before { display:none; }
+  #cap-table.cards-sm td.c-action { margin-left:auto; }
+}
+
+/* Summary: three columns, two on a narrow screen; the Test launch jump takes its own row there. */
+.cap-summary { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); align-items:start; }
+.cap-summary .stat-sub { display:block; font-size:12px; font-weight:400; color:var(--muted); margin-top:2px; }
+.cap-summary .tl-jump { grid-column:1 / -1; margin-left:0; justify-self:start; }
+@media (max-width:700px) { .cap-summary { grid-template-columns:repeat(2, minmax(0, 1fr)); } .cap-summary .stat:nth-of-type(3) { grid-column:1 / -1; } }
+.tl-form .tl-pick { flex:1 1 100%; }
+@media (min-width:1100px) { .cap-main .cell-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+
+.tl-other { display:flex; flex-direction:column; gap:4px; flex:1 1 100%; }
+.tl-other select { width:100%; max-width:460px; }
+.tl-other select.is-chosen { border-color:var(--link); box-shadow:inset 0 0 0 1px var(--link); }
+.tl-other { align-items:flex-start; text-align:left; }
+.tl-other .field-label { text-align:left; font-weight:400; color:var(--muted); }
+.tl-other select { margin:0; }
+
+.not-sold { margin:4px 0 8px; font-size:13px; }
+
+
+/* Title-row tools with an age label (On-Demand and Spot): [label | info | action] beside the title, the filters on their own row under it. */
+.head-inline > .panel-tools.with-fresh { grid-template-columns:var(--w-fresh) var(--w-info) var(--w-action); }
+.head-inline > .panel-tools.with-fresh > * { grid-row:1; }
+.head-inline > .panel-tools.with-fresh > .badge.fresh { grid-column:1; margin-bottom:0; }
+.head-inline > .panel-tools.with-fresh > .info-wrap { grid-column:2; }
+.head-inline > .panel-tools.with-fresh > button { grid-column:3; }
+.head-inline > .head-filters { grid-column:1 / -1; grid-row:2; flex-wrap:wrap; }
+/* Ghost buttons with a drawn icon before the text; the icon takes the text colour, so hover, focus, and disabled need no rules of their own. */
+button.with-icon { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:var(--ctl-h); white-space:nowrap; }
+button.with-icon > .ic { flex:none; width:16px; height:16px; }
+#cap-edit-list { padding:0 12px; align-self:end; }
+/* Refresh stays enabled while its tab loads; the icon turns, and the age label says "Updating..." */
+button[aria-busy="true"] { cursor:progress; }
+button[aria-busy="true"] > .ic-refresh { animation:spin 1s linear infinite; }
+@media (prefers-reduced-motion:reduce) { button[aria-busy="true"] > .ic-refresh { animation:none; opacity:.4; } }
+@media (max-width:600px) {
+  .head-inline > .panel-tools.with-fresh { grid-template-columns:minmax(0, 1fr) var(--w-info) var(--w-action); }
+  .head-inline > .panel-tools.with-fresh > .badge.fresh { justify-self:end; }
+  .head-inline > .head-filters { grid-row:3; }
+}
+@media (max-width:440px) {
+  .head-inline > .panel-tools.with-fresh > .badge.fresh { grid-column:1 / -1; grid-row:1; justify-self:start; }
+  .head-inline > .panel-tools.with-fresh > .info-wrap, .head-inline > .panel-tools.with-fresh > button { grid-row:2; }
+}

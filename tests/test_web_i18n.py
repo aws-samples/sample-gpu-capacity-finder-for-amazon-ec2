@@ -238,7 +238,9 @@ def tool_bar(panel_id):
     """The HTML of a tab's first panel-tools block (the buttons next to the heading)."""
     start = HTML.index(f'id="{panel_id}"')
     block = HTML[HTML.index('class="panel-tools', start):]
-    return block[:block.index("</div>\n          </div>")] if "</div>\n          </div>" in block else block
+    bar = block[:block.index("</div>\n          </div>")] if "</div>\n          </div>" in block else block
+    # A tab with its actions beside the title has its filter row after them, in the same head: stop before it.
+    return bar.split('\n            <div class="panel-filters', 1)[0]
 
 
 def test_hold_feature_is_gone_from_page_and_strings():
@@ -290,8 +292,13 @@ def test_tool_bars_share_one_grid_with_fixed_tracks():
     assert "grid-template-columns:minmax(0, 1fr) var(--w-fresh) var(--w-info) var(--w-action)" in CSS
     for var in ("--w-region", "--w-type", "--w-fresh", "--w-action", "--ctl-h", "--label-h"):
         assert re.search(rf"{var}:\d+px", CSS), var
-    for panel in ("panel-compare", "panel-capacity", "panel-quotas"):
+    for panel in ("panel-compare", "panel-quotas"):
         assert '<div class="panel-filters">' in tool_bar(panel), panel
+    # On-Demand and Spot: age label, info, and Refresh beside the title; the filters on their own row under it
+    start = HTML.index('id="panel-capacity"')
+    assert HTML.index('class="panel-head', start) == HTML.index('class="panel-head head-inline"', start)
+    assert HTML.index('class="panel-tools', start) == HTML.index('class="panel-tools no-filters with-fresh"', start)
+    assert HTML.index('class="panel-filters head-filters"', start) < HTML.index('id="cap-not-sold"', start)
     for panel in ("panel-blocks", "panel-alerts"):
         start = HTML.index(f'id="{panel}"')
         assert HTML.index('class="panel-tools', start) == HTML.index('class="panel-tools no-filters"', start), panel

@@ -52,7 +52,7 @@ def base(count=1, hours=24, itype="p5.48xlarge"):
 
 # ------------------------------------------------------------ pure helpers
 def test_families_match_the_documented_list():
-    assert cb.FAMILIES == ("p4d", "p4de", "p5", "p5e", "p5en", "p6-b200", "p6-b300", "p6e-gb200", "trn1", "trn2")
+    assert cb.FAMILIES == ("p4d", "p4de", "p5", "p5e", "p5en", "p6-b200", "p6-b300", "p6e-gb200", "p7-rubin", "trn2", "trn3")
     assert cb.is_family("p5.48xlarge") and cb.is_family("p5en.48xlarge") and cb.is_family("p6e-gb200.36xlarge")
     assert not cb.is_family("g6e.12xlarge") and not cb.is_family("p5x.48xlarge") and not cb.is_family(None)
 
@@ -668,3 +668,10 @@ def test_start_date_is_at_most_14_utc_days_ahead(ec2):
     status, body = call("/api/capacity-blocks", {**q, "startDate": (last + timedelta(days=1)).strftime("%Y-%m-%d")})
     assert (status, body["code"], body["params"]) == (400, "bad-parameter", {"name": "startDate"})
     assert "14 days" in body["error"] and "UTC" in body["error"]
+
+
+def test_a_detected_list_never_shows_the_old_trn1():
+    types = ["p5.48xlarge", "trn1.32xlarge", "trn2.48xlarge"]
+    assert cb.is_supported("trn2.48xlarge", types) and cb.is_supported("p5.48xlarge", types)
+    assert not cb.is_supported("trn1.32xlarge", types)
+    assert not cb.is_supported("trn1.32xlarge", None)
